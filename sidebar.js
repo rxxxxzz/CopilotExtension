@@ -30,7 +30,6 @@ const messagesContainer = document.getElementById('messages');
 const userInput = document.getElementById('userInput');
 const sendButton = document.getElementById('sendButton');
 const newChatButton = document.getElementById('newChatButton');
-const closeButton = document.getElementById('closeButton');
 const chatList = document.getElementById('chatList');
 
 // 存储限制（4MB = 4 * 1024 * 1024 字节）
@@ -75,7 +74,7 @@ async function checkStorageSize() {
       await cleanupOldChats();
     }
   } catch (e) {
-    console.error('DeepSeek Translator: Error checking storage size:', e);
+    console.error('WebCopilot: Error checking storage size:', e);
   }
 }
 
@@ -97,7 +96,7 @@ async function cleanupOldChats() {
       displayMessages();
     }
   } catch (e) {
-    console.error('DeepSeek Translator: Error cleaning up old chats:', e);
+    console.error('WebCopilot: Error cleaning up old chats:', e);
   }
 }
 
@@ -125,13 +124,8 @@ async function deleteChat(chatId) {
     updateChatList();
     displayMessages();
   } catch (e) {
-    console.error('DeepSeek Translator: Error deleting chat:', e);
+    console.error('WebCopilot: Error deleting chat:', e);
   }
-}
-
-// 关闭侧边栏
-function closeSidebar() {
-  window.parent.postMessage({ type: 'close-sidebar' }, '*');
 }
 
 // 生成唯一ID
@@ -227,7 +221,7 @@ function loadChats() {
     }
   });
 
-  chrome.storage.local.get(['chats', 'currentChatId', 'tabId'], (result) => {
+  chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate'], (result) => {
     if (result.chats && result.chats.length > 0) {
       chats = result.chats;
       // 只有当存储的标签页ID与当前标签页ID匹配时，才使用存储的currentChatId
@@ -261,40 +255,80 @@ function loadChats() {
     }
     updateChatList();
     switchToChat(currentChatId);
+
+    // 消费待翻译文本（面板首次打开时；面板已打开时由 storage.onChanged 处理）
+    const pending = result.pendingTranslate;
+    if (pending && pending.text && (window.tabId === undefined || pending.tabId == null || pending.tabId === window.tabId)) {
+      chrome.storage.local.remove('pendingTranslate');
+      handleTranslateRequest(pending.text);
+    }
   });
 }
 
 // 更新对话列表UI
 function updateChatList() {
+  // 结构未变化（相同顺序、相同标题）时仅切换 active 类，
+  // 不重建节点——避免用户按下鼠标期间节点被替换导致 click 丢失
+  const existing = chatList.querySelectorAll('.chat-item');
+  if (existing.length === chats.length) {
+    let unchanged = true;
+    for (let i = 0; i < chats.length; i++) {
+      const item = existing[i];
+      const title = item.querySelector('.chat-item-content');
+      if (!item || item.dataset.chatId !== chats[i].id || !title || title.textContent !== chats[i].title) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) {
+      existing.forEach(item => {
+        item.classList.toggle('active', item.dataset.chatId === currentChatId);
+      });
+      return;
+    }
+  }
+
   chatList.innerHTML = '';
   chats.forEach(chat => {
     const chatItem = document.createElement('div');
     chatItem.className = `chat-item${chat.id === currentChatId ? ' active' : ''}`;
-    
+    chatItem.dataset.chatId = chat.id;
+
     // 创建对话标题容器
     const titleContainer = document.createElement('div');
     titleContainer.className = 'chat-item-content';
     titleContainer.textContent = chat.title;
     titleContainer.title = chat.title;
-    titleContainer.onclick = () => switchToChat(chat.id);
-    
+
     // 创建删除按钮
     const deleteButton = document.createElement('button');
     deleteButton.className = 'delete-chat-button';
     deleteButton.innerHTML = '×';
     deleteButton.title = '删除对话';
-    deleteButton.onclick = (e) => {
-      e.stopPropagation();
-      if (confirm('确定要删除这个对话吗？')) {
-        deleteChat(chat.id);
-      }
-    };
-    
+
     chatItem.appendChild(titleContainer);
     chatItem.appendChild(deleteButton);
     chatList.appendChild(chatItem);
   });
 }
+
+// 列表事件委托：整行任意位置点击均可切换（避免标题区域外的点击死区），
+// 监听器挂在常驻的父容器上，列表项重建不影响事件处理
+chatList.addEventListener('click', (e) => {
+  const deleteButton = e.target.closest('.delete-chat-button');
+  if (deleteButton) {
+    const chatItem = deleteButton.closest('.chat-item');
+    const chatId = chatItem && chatItem.dataset.chatId;
+    if (chatId && confirm('确定要删除这个对话吗？')) {
+      deleteChat(chatId);
+    }
+    return;
+  }
+  const chatItem = e.target.closest('.chat-item');
+  if (chatItem && chatItem.dataset.chatId) {
+    switchToChat(chatItem.dataset.chatId);
+  }
+});
 
 // 更新当前对话的标题
 function updateCurrentChatTitle(firstMessage) {
@@ -306,19 +340,50 @@ function updateCurrentChatTitle(firstMessage) {
   }
 }
 
-// 显示所有消息
+// 消息渲染缓存：内容未变的助手消息直接复用渲染结果（WeakMap 不进存储，随对象回收）
+const renderCache = new WeakMap();
+
+function getAssistantHtml(message) {
+  let cached = renderCache.get(message);
+  if (!cached || cached.content !== message.content) {
+    let html;
+    try {
+      html = marked.parse(message.content || '');
+    } catch (e) {
+      console.error('Markdown 解析失败:', e);
+      html = marked.escapeHtml(message.content || '');
+    }
+    cached = { content: message.content, html: html };
+    renderCache.set(message, cached);
+  }
+  return cached.html;
+}
+
+// 分批渲染：从最新消息向前分批绘制，避免长对话切换时长时间阻塞主线程
+let displayRenderHandle = null;
+
 function displayMessages() {
+  if (displayRenderHandle) {
+    cancelAnimationFrame(displayRenderHandle);
+    displayRenderHandle = null;
+  }
   messagesContainer.innerHTML = '';
-  messages.forEach(message => {
-    const messageDiv = createMessageElement(message.content, message.type);
-    messagesContainer.appendChild(messageDiv);
-    
-    // 如果消息有状态，显示状态
-    if (message.type === 'assistant') {
-      // 即使没有状态也创建状态区域，以保持布局一致性
-      const statusArea = messageDiv.querySelector('.message-status-area');
-      if (statusArea && message.status) {
-        // 如果是正在生成中的消息，设置加载状态
+  if (messages.length === 0) return;
+
+  const BATCH_SIZE = 20;
+  let end = messages.length;
+  let start = Math.max(0, end - BATCH_SIZE);
+  let firstBatch = true;
+
+  const renderBatch = () => {
+    const fragment = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const message = messages[i];
+      const messageDiv = createMessageElement(message);
+      fragment.appendChild(messageDiv);
+
+      // 如果消息有状态，显示状态
+      if (message.type === 'assistant' && message.status) {
         if (message.status.type === 'info' && message.status.loadingStartTime) {
           loadingStartTime = message.status.loadingStartTime;
           loadingMessageElement = messageDiv;
@@ -326,60 +391,78 @@ function displayMessages() {
         updateMessageStatus(messageDiv, message.status.text, message.status.type);
       }
     }
-  });
-  scrollToBottom();
+    // 记录插入前高度，用于历史批次前插后补偿视口位置
+    const prevHeight = messagesContainer.scrollHeight;
+    messagesContainer.insertBefore(fragment, messagesContainer.firstChild);
+    if (firstBatch) {
+      // 首批（最新消息）直接贴底
+      scrollToBottom(true);
+      firstBatch = false;
+    } else {
+      // 历史批次前插：补偿高度差保持视口内容不动（贴底状态自然保持）
+      messagesContainer.scrollTop += messagesContainer.scrollHeight - prevHeight;
+    }
+
+    if (start > 0) {
+      end = start;
+      start = Math.max(0, end - BATCH_SIZE);
+      displayRenderHandle = requestAnimationFrame(renderBatch);
+    } else {
+      displayRenderHandle = null;
+      // 渲染完成：视口贴近底部时吸附到底
+      scrollToBottom();
+    }
+  };
+  renderBatch();
 }
 
-// 滚动到底部
-function scrollToBottom() {
-  messagesContainer.scrollTop = messagesContainer.scrollHeight;
+// 滚动到底部（force 为 false 时仅在视口贴近底部时跟随，避免打断用户查看历史）
+function scrollToBottom(force = false) {
+  if (force) {
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    return;
+  }
+  const nearBottom = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight < 80;
+  if (nearBottom) {
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  }
 }
 
 // 创建消息元素
-function createMessageElement(text, type) {
+function createMessageElement(message) {
   const messageDiv = document.createElement('div');
-  messageDiv.className = `message ${type}-message`;
-  
+  messageDiv.className = `message ${message.type}-message`;
+
   const contentDiv = document.createElement('div');
   contentDiv.className = 'message-content';
-  
-  if (type === 'assistant') {
-    try {
-      contentDiv.innerHTML = marked.parse(text || '');
-    } catch (e) {
-      console.error('Markdown 解析失败:', e);
-      contentDiv.textContent = text || '';
-    }
+
+  if (message.type === 'assistant') {
+    contentDiv.innerHTML = getAssistantHtml(message);
   } else {
-    contentDiv.textContent = text;
+    contentDiv.textContent = message.content;
   }
-  
+
   messageDiv.appendChild(contentDiv);
-  
+
   // 为助手消息添加状态区域，即使没有状态也添加
-  if (type === 'assistant') {
+  if (message.type === 'assistant') {
     const statusArea = document.createElement('div');
     statusArea.className = 'message-status-area';
     messageDiv.appendChild(statusArea);
   }
-  
+
   return messageDiv;
 }
 
-// 更新消息内容
-function updateMessageContent(messageElement, text) {
+// 更新消息内容（流式增量，经渲染缓存自动复用未变化部分）
+function updateMessageContent(messageElement, message) {
   const contentDiv = messageElement.querySelector('.message-content');
   if (!contentDiv) return;
 
   if (messageElement.classList.contains('assistant-message')) {
-    try {
-      contentDiv.innerHTML = marked.parse(text || '');
-    } catch (e) {
-      console.error('Markdown 解析失败:', e);
-      contentDiv.textContent = text || '';
-    }
+    contentDiv.innerHTML = getAssistantHtml(message);
   } else {
-    contentDiv.textContent = text;
+    contentDiv.textContent = message.content;
   }
 }
 
@@ -401,7 +484,7 @@ async function updateStreamContent(chatId, content, status = null) {
       if (chat.id === currentChatId) {
         const messageDiv = messagesContainer.lastElementChild;
         if (messageDiv) {
-          updateMessageContent(messageDiv, content);
+          updateMessageContent(messageDiv, lastMessage);
           if (status) {
             updateMessageStatus(messageDiv, status.text, status.type);
           }
@@ -469,7 +552,7 @@ function updateMessageStatus(messageElement, status, type = 'info') {
     cancelButton.className = 'cancel-button';
     cancelButton.textContent = '取消对话';
     cancelButton.onclick = () => {
-      console.log('DeepSeek Translator: 用户取消了对话');
+      console.log('WebCopilot: 用户取消了对话');
       cancelChat(currentChatId, '用户取消了对话');
     };
     statusContainer.appendChild(cancelButton);
@@ -557,10 +640,6 @@ async function handleChatCancellation(cancelInfo) {
 
 // 添加消息到界面和存储
 async function addMessage(text, type) {
-  const messageDiv = createMessageElement(text, type);
-  messagesContainer.appendChild(messageDiv);
-  scrollToBottom();
-  
   const message = { 
     content: text, 
     type: type, 
@@ -571,6 +650,10 @@ async function addMessage(text, type) {
       timestamp: Date.now()
     } : null
   };
+  
+  const messageDiv = createMessageElement(message);
+  messagesContainer.appendChild(messageDiv);
+  scrollToBottom();
   
   messages.push(message);
   
@@ -593,15 +676,12 @@ async function addMessage(text, type) {
   return messageDiv;
 }
 
-// 处理来自 content script 的消息
-window.addEventListener('message', (event) => {
-  if (event.data.type === 'translate') {
-    const text = event.data.text;
-    const targetLang = /[\u4e00-\u9fa5]/.test(text) ? 'English' : '中文';
-    userInput.value = `请将以下文本翻译成${targetLang}：\n${text}`;
-    sendMessage();
-  }
-});
+// 处理翻译请求（右键菜单/快捷键触发，由 background 经 storage 中转）
+function handleTranslateRequest(text) {
+  const targetLang = /[\u4e00-\u9fa5]/.test(text) ? 'English' : '中文';
+  userInput.value = `请将以下文本翻译成${targetLang}：\n${text}`;
+  sendMessage();
+}
 
 // 检查扩展上下文是否有效
 function isExtensionContextValid() {
@@ -632,10 +712,10 @@ async function checkNetworkConnection() {
   } catch (error) {
     // 如果是超时或网络错误，但系统显示在线，仍然返回 true
     if (navigator.onLine) {
-      console.log('DeepSeek Translator: API 连接检查失败，但网络在线:', error);
+      console.log('WebCopilot: API 连接检查失败，但网络在线:', error);
       return true;
     }
-    console.error('DeepSeek Translator: 网络连接检查失败:', error);
+    console.error('WebCopilot: 网络连接检查失败:', error);
     return false;
   }
 }
@@ -650,6 +730,91 @@ async function updateStatus(chatId, content, status, type = 'info') {
   };
   
   await updateStreamContent(chatId, content || '', statusData);
+}
+
+// ---- API 协议适配（DeepSeek OpenAI 兼容端点 / Anthropic 兼容端点）----
+// Anthropic 兼容端点（api.deepseek.com/anthropic）支持服务端联网搜索：
+// web_search 工具由 DeepSeek 服务端执行，产生额外模型与搜索费用
+function buildApiRequest(apiSettings, apiKey, messageHistory) {
+  if (apiSettings.apiProtocol === 'anthropic') {
+    const body = {
+      model: apiSettings.apiModel || 'deepseek-flash',
+      max_tokens: 6400,
+      messages: messageHistory,
+      stream: true
+    };
+    if (apiSettings.webSearchEnabled) {
+      body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }];
+    }
+    return {
+      url: 'https://api.deepseek.com/anthropic/v1/messages',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01'
+      },
+      body: body
+    };
+  }
+
+  return {
+    url: 'https://api.deepseek.com/v1/chat/completions',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`
+    },
+    body: {
+      model: apiSettings.apiModel || 'deepseek-chat',
+      messages: messageHistory,
+      stream: true,
+      temperature: 0.7,
+      max_tokens: 6400
+    }
+  };
+}
+
+// 解析单行 SSE 数据，统一为 { type: 'content'|'keepalive'|'search'|'done'|'ignore', text }
+function parseStreamLine(apiSettings, line) {
+  if (apiSettings.apiProtocol === 'anthropic') {
+    if (!line.startsWith('data: ')) return { type: 'ignore' };
+    let data;
+    try {
+      data = JSON.parse(line.slice(6));
+    } catch (e) {
+      return { type: 'ignore' };
+    }
+    switch (data.type) {
+      case 'content_block_delta':
+        if (data.delta && data.delta.type === 'text_delta' && data.delta.text) {
+          return { type: 'content', text: data.delta.text };
+        }
+        return { type: 'ignore' };
+      case 'content_block_start':
+        if (data.content_block && data.content_block.type === 'server_tool_use' && data.content_block.name === 'web_search') {
+          return { type: 'search' };
+        }
+        return { type: 'ignore' };
+      case 'ping':
+        return { type: 'keepalive' };
+      case 'message_stop':
+        return { type: 'done' };
+      default:
+        return { type: 'ignore' };
+    }
+  }
+
+  // OpenAI 兼容端点
+  if (line.trim() === ': keep-alive') return { type: 'keepalive' };
+  if (!line.startsWith('data: ')) return { type: 'ignore' };
+  const data = line.slice(6);
+  if (data === '[DONE]') return { type: 'done' };
+  try {
+    const parsed = JSON.parse(data);
+    const content = parsed.choices[0] && parsed.choices[0].delta && parsed.choices[0].delta.content || '';
+    return content ? { type: 'content', text: content } : { type: 'ignore' };
+  } catch (e) {
+    return { type: 'ignore' };
+  }
 }
 
 // 发送消息
@@ -678,30 +843,27 @@ async function sendMessage() {
     await addMessage(message, 'user');
     userInput.value = '';
 
-    // 获取 API key
-    const { apiKey } = await new Promise((resolve, reject) => {
-      if (!isExtensionContextValid()) {
-        reject(new Error('扩展上下文已失效'));
-        return;
-      }
-      chrome.runtime.sendMessage({ action: 'get-api-key' }, (response) => {
-        if (chrome.runtime.lastError) {
-          reject(chrome.runtime.lastError);
-        } else {
-          resolve(response || {});
-        }
-      });
+    // 读取 API 设置（Key、协议、模型、联网搜索）
+    const apiSettings = await new Promise((resolve) => {
+      chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], resolve);
     });
+    const apiKey = apiSettings.deepseekApiKey;
 
     if (!apiKey) {
-      throw new Error('请先设置 API Key');
+      throw new Error('尚未配置 API Key，请右键点击扩展图标，选择"选项"进行设置');
     }
 
-    // 准备消息历史
-    const messageHistory = messages.map(msg => ({
-      role: msg.type === 'user' ? 'user' : 'assistant',
-      content: msg.content
-    }));
+    // 准备消息历史（合并连续同角色消息；Anthropic 协议要求 user/assistant 交替）
+    const messageHistory = [];
+    for (const msg of messages) {
+      const role = msg.type === 'user' ? 'user' : 'assistant';
+      const last = messageHistory[messageHistory.length - 1];
+      if (last && last.role === role) {
+        last.content += '\n\n' + msg.content;
+      } else {
+        messageHistory.push({ role: role, content: msg.content });
+      }
+    }
 
     // 创建一个空的助手消息元素
     const messageElement = await addMessage('', 'assistant');
@@ -711,37 +873,29 @@ async function sendMessage() {
     await updateStatus(currentChatId, '', '正在等待 DeepSeek 服务器响应...');
 
     let currentMessage = '';
-    console.log('DeepSeek Translator: 开始新的对话');
+    console.log('WebCopilot: 开始新的对话');
 
     // 创建新的 AbortController
     currentController = new AbortController();
     
     async function makeRequest() {
-      console.log('DeepSeek Translator: 正在连接服务器...');
+      console.log('WebCopilot: 正在连接服务器...');
       await updateStatus(currentChatId, currentMessage, `正在连接服务器...（第 ${retryCount + 1} 次尝试）`);
       
-      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      const apiRequest = buildApiRequest(apiSettings, apiKey, messageHistory);
+      const response = await fetch(apiRequest.url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: messageHistory,
-          stream: true,
-          temperature: 0.7,
-          max_tokens: 6400
-        }),
+        headers: apiRequest.headers,
+        body: JSON.stringify(apiRequest.body),
         signal: currentController.signal
       });
 
-      console.log('DeepSeek Translator: 服务器响应状态:', response.status);
+      console.log('WebCopilot: 服务器响应状态:', response.status);
       await updateStatus(currentChatId, currentMessage, `已连接到服务器，等待响应...（第 ${retryCount + 1} 次尝试）`);
       
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        console.error('DeepSeek Translator: API 错误详情:', errorData);
+        console.error('WebCopilot: API 错误详情:', errorData);
         
         let errorMessage = '调用 API 失败';
         if (response.status === 401) {
@@ -772,48 +926,36 @@ async function sendMessage() {
 
           for (const line of lines) {
             if (line.trim() === '') continue;
-            
-            // 处理 keep-alive
-            if (line.trim() === ': keep-alive') {
+
+            const streamEvent = parseStreamLine(apiSettings, line);
+            if (streamEvent.type === 'keepalive') {
               keepAliveCount++;
               lastKeepAliveTime = Date.now();
-              console.log(`DeepSeek Translator: 收到第 ${keepAliveCount} 个保活信号`);
+              console.log(`WebCopilot: 收到第 ${keepAliveCount} 个保活信号`);
               await updateStatus(currentChatId, currentMessage, `正在等待服务器响应...（第 ${retryCount + 1} 次尝试，已收到 ${keepAliveCount} 个保活信号）`);
-              continue;
-            }
-
-            if (line.startsWith('data: ')) {
-              const data = line.slice(6);
-              if (data === '[DONE]') {
-                console.log('DeepSeek Translator: 收到 [DONE]');
-                // 只有在没有收到任何内容的情况下才重试
-                if (!hasReceivedContent) {
-                  console.log('DeepSeek Translator: 未收到内容，准备重试');
-                  shouldRetry = true;
-                } else {
-                  console.log('DeepSeek Translator: 已收到内容，完成对话');
-                  await updateStatus(currentChatId, currentMessage, '回复完成', 'success');
-                }
-                break;
+            } else if (streamEvent.type === 'search') {
+              console.log('WebCopilot: 模型正在联网搜索');
+              await updateStatus(currentChatId, currentMessage, '正在联网搜索...');
+            } else if (streamEvent.type === 'content') {
+              if (!hasReceivedContent) {
+                console.log('WebCopilot: 开始接收内容');
+                hasReceivedContent = true;
+                await updateStatus(currentChatId, currentMessage, `正在生成回复...（第 ${retryCount + 1} 次尝试）`);
               }
-
-              try {
-                const parsed = JSON.parse(data);
-                const content = parsed.choices[0]?.delta?.content || '';
-                if (content) {
-                  if (!hasReceivedContent) {
-                    console.log('DeepSeek Translator: 开始接收内容');
-                    hasReceivedContent = true;
-                    await updateStatus(currentChatId, currentMessage, `正在生成回复...（第 ${retryCount + 1} 次尝试）`);
-                  }
-                  
-                  currentMessage += content;
-                  // 更新所有标签页的内容
-                  await updateStreamContent(currentChatId, currentMessage);
-                }
-              } catch (e) {
-                console.error('解析响应数据失败:', e);
+              currentMessage += streamEvent.text;
+              // 更新所有标签页的内容
+              await updateStreamContent(currentChatId, currentMessage);
+            } else if (streamEvent.type === 'done') {
+              console.log('WebCopilot: 收到流结束信号');
+              // 只有在没有收到任何内容的情况下才重试
+              if (!hasReceivedContent) {
+                console.log('WebCopilot: 未收到内容，准备重试');
+                shouldRetry = true;
+              } else {
+                console.log('WebCopilot: 已收到内容，完成对话');
+                await updateStatus(currentChatId, currentMessage, '回复完成', 'success');
               }
+              break;
             }
           }
 
@@ -825,14 +967,14 @@ async function sendMessage() {
 
           // 检查最后一次 keep-alive 是否超过 30 秒
           if (lastKeepAliveTime && Date.now() - lastKeepAliveTime > 30000 && !hasReceivedContent) {
-            console.log('DeepSeek Translator: 30秒内未收到保活信号且未收到内容，准备重试');
+            console.log('WebCopilot: 30秒内未收到保活信号且未收到内容，准备重试');
             shouldRetry = true;
             break;
           }
         }
       } catch (e) {
         if (e.name === 'AbortError') {
-          console.log('DeepSeek Translator: 流读取被中断');
+          console.log('WebCopilot: 流读取被中断');
           throw new Error('对话已取消');
         } else {
           throw e;
@@ -862,7 +1004,7 @@ async function sendMessage() {
         // 如果需要重试，增加重试计数
         retryCount++;
         keepAliveCount = 0;
-        console.log(`DeepSeek Translator: 开始第 ${retryCount + 1} 次尝试`);
+        console.log(`WebCopilot: 开始第 ${retryCount + 1} 次尝试`);
         
         // 检查是否超过最大等待时间
         if (Date.now() - loadingStartTime >= MAX_WAIT_TIME) {
@@ -876,7 +1018,7 @@ async function sendMessage() {
         if (error.message === '对话已取消') {
           throw error;
         }
-        console.error(`DeepSeek Translator: 第 ${retryCount + 1} 次尝试失败:`, error);
+        console.error(`WebCopilot: 第 ${retryCount + 1} 次尝试失败:`, error);
         retryCount++;
         
         // 如果是致命错误，直接抛出
@@ -886,7 +1028,7 @@ async function sendMessage() {
       }
     }
   } catch (error) {
-    console.error('DeepSeek Translator: 对话错误:', error);
+    console.error('WebCopilot: 对话错误:', error);
     if (loadingMessageElement) {
       await updateStatus(currentChatId, messages[messages.length - 1].content, error.message, 'error');
     } else {
@@ -907,13 +1049,18 @@ userInput.addEventListener('keypress', (e) => {
 });
 
 newChatButton.addEventListener('click', createNewChat);
-closeButton.addEventListener('click', closeSidebar);
 
 // 监听存储变化
 chrome.storage.onChanged.addListener((changes, namespace) => {
   if (!isExtensionContextValid()) return;
   
   if (namespace === 'local') {
+    // 处理待翻译文本（面板已打开时，右键菜单/快捷键触发）
+    const pending = changes.pendingTranslate?.newValue;
+    if (pending && pending.text && (window.tabId === undefined || pending.tabId == null || pending.tabId === window.tabId)) {
+      handleTranslateRequest(pending.text);
+    }
+
     // 处理对话取消
     if (changes.cancelledChat) {
       const cancelInfo = changes.cancelledChat.newValue;

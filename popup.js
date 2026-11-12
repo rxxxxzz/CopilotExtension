@@ -1,44 +1,78 @@
 document.addEventListener('DOMContentLoaded', () => {
   const apiKeyInput = document.getElementById('apiKey');
   const saveButton = document.getElementById('saveButton');
+  const clearButton = document.getElementById('clearButton');
   const statusDiv = document.getElementById('status');
+  const configuredTip = document.getElementById('configuredTip');
+  const apiProtocolSelect = document.getElementById('apiProtocol');
+  const apiModelSelect = document.getElementById('apiModel');
+  const webSearchCheckbox = document.getElementById('webSearchEnabled');
 
-  // 检查URL是否可以注入脚本
-  function isValidUrl(url) {
-    if (!url) return false;
-    return !url.startsWith('chrome://') && 
-           !url.startsWith('chrome-extension://') && 
-           !url.startsWith('chrome-search://') &&
-           !url.startsWith('chrome-devtools://') &&
-           !url.startsWith('about:') &&
-           !url.startsWith('edge://') &&
-           !url.startsWith('brave://') &&
-           !url.startsWith('opera://') &&
-           !url.startsWith('vivaldi://') &&
-           !url.startsWith('file://');
+  // 各协议的默认模型
+  const DEFAULT_MODELS = {
+    openai: 'deepseek-chat',
+    anthropic: 'deepseek-flash'
+  };
+
+  // 协议联动：切换协议时更新默认模型，联网搜索仅 Anthropic 协议可用
+  function applyProtocolUi(syncModel) {
+    const protocol = apiProtocolSelect.value;
+    if (syncModel) {
+      apiModelSelect.value = DEFAULT_MODELS[protocol] || DEFAULT_MODELS.openai;
+    }
+    webSearchCheckbox.disabled = protocol !== 'anthropic';
   }
+  apiProtocolSelect.addEventListener('change', () => applyProtocolUi(true));
 
-  // 加载已保存的 API key
-  chrome.storage.sync.get(['deepseekApiKey'], (result) => {
+  // 加载已保存的 API key 与接口设置并显示配置状态
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
+      configuredTip.style.display = 'block';
+      clearButton.style.display = '';
     }
+    apiProtocolSelect.value = result.apiProtocol === 'anthropic' ? 'anthropic' : 'openai';
+    if (result.apiModel && [...apiModelSelect.options].some(o => o.value === result.apiModel)) {
+      apiModelSelect.value = result.apiModel;
+    } else {
+      apiModelSelect.value = DEFAULT_MODELS[apiProtocolSelect.value];
+    }
+    webSearchCheckbox.checked = Boolean(result.webSearchEnabled);
+    applyProtocolUi(false);
   });
 
-  // 验证 API Key
+  // 验证 API Key（按所选协议调用对应端点）
   async function validateApiKey(apiKey) {
     try {
-      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      const protocol = apiProtocolSelect.value;
+      const model = apiModelSelect.value;
+      const isAnthropic = protocol === 'anthropic';
+
+      const response = await fetch(isAnthropic
+        ? 'https://api.deepseek.com/anthropic/v1/messages'
+        : 'https://api.deepseek.com/v1/chat/completions', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: [{ role: 'user', content: 'test' }],
-          max_tokens: 1
-        })
+        headers: isAnthropic
+          ? {
+              'Content-Type': 'application/json',
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01'
+            }
+          : {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${apiKey}`
+            },
+        body: JSON.stringify(isAnthropic
+          ? {
+              model: model,
+              max_tokens: 1,
+              messages: [{ role: 'user', content: 'test' }]
+            }
+          : {
+              model: model,
+              messages: [{ role: 'user', content: 'test' }],
+              max_tokens: 1
+            })
       });
 
       if (!response.ok) {
@@ -53,7 +87,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       return true;
     } catch (error) {
-      console.error('DeepSeek Translator: API Key 验证失败:', error);
+      console.error('WebCopilot: API Key 验证失败:', error);
       throw error;
     }
   }
@@ -72,9 +106,14 @@ document.addEventListener('DOMContentLoaded', () => {
       showStatus('正在验证 API Key...', 'info');
       await validateApiKey(apiKey);
       
-      // 保存 API Key
+      // 保存 API Key 与接口设置
       await new Promise((resolve, reject) => {
-        chrome.storage.sync.set({ deepseekApiKey: apiKey }, () => {
+        chrome.storage.sync.set({
+          deepseekApiKey: apiKey,
+          apiProtocol: apiProtocolSelect.value,
+          apiModel: apiModelSelect.value,
+          webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked
+        }, () => {
           if (chrome.runtime.lastError) {
             reject(chrome.runtime.lastError);
           } else {
@@ -83,62 +122,26 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       });
 
-      showStatus('API Key 已保存', 'success');
-      
-      // 获取当前标签页
-      const tabs = await chrome.tabs.query({active: true, currentWindow: true});
-      const tab = tabs[0];
-      
-      if (!tab || !tab.id) {
-        console.error('DeepSeek Translator: No active tab found');
-        return;
-      }
+      showStatus('API Key 已保存，点击扩展图标即可随时打开侧边栏', 'success');
+      configuredTip.style.display = 'block';
+      clearButton.style.display = '';
 
-      if (!isValidUrl(tab.url)) {
-        console.log('DeepSeek Translator: Cannot inject script into this page:', tab.url);
-        showStatus('当前页面不支持翻译功能', 'error');
-        return;
-      }
-
+      // 保存成功后直接打开原生侧边栏（在"选项"设置窗口中打开时跳过）
       try {
-        // 检查内容脚本是否已加载
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          function: () => {
-            return typeof createSidebar !== 'undefined';
-          }
-        });
-
-        const isContentScriptLoaded = results[0]?.result;
-
-        // 如果内容脚本未加载，注入它
-        if (!isContentScriptLoaded) {
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            files: ['content.js']
-          });
+        const win = await chrome.windows.getCurrent();
+        if (win.type === 'normal') {
+          await chrome.sidePanel.open({ windowId: win.id });
+          // 延迟关闭弹出窗口
+          setTimeout(() => {
+            window.close();
+          }, 1000);
         }
-
-        // 发送打开侧边栏的消息
-        chrome.tabs.sendMessage(tab.id, {
-          action: "toggle-sidebar"
-        });
-
-        // 延迟关闭弹出窗口
-        setTimeout(() => {
-          window.close();
-        }, 1000);
-
       } catch (error) {
-        console.error('DeepSeek Translator: Error injecting content script:', error);
-        if (error.message.includes('cannot access a chrome:// URL')) {
-          showStatus('当前页面不支持翻译功能', 'error');
-        } else {
-          showStatus('无法初始化翻译功能', 'error');
-        }
+        // 打开侧边栏失败不影响保存结果，仅记录日志
+        console.error('WebCopilot: Error opening side panel:', error);
       }
     } catch (error) {
-      console.error('DeepSeek Translator: Error saving API key:', error);
+      console.error('WebCopilot: Error saving API key:', error);
       showStatus('保存 API Key 失败', 'error');
     }
   });
@@ -156,4 +159,21 @@ document.addEventListener('DOMContentLoaded', () => {
     // 在验证过程中禁用保存按钮
     saveButton.disabled = type === 'info';
   }
+
+  // 清除已保存的 API Key
+  clearButton.addEventListener('click', () => {
+    if (!confirm('确定要清除已保存的 API Key 吗？清除后点击扩展图标将重新弹出设置页。')) {
+      return;
+    }
+    chrome.storage.sync.remove('deepseekApiKey', () => {
+      if (chrome.runtime.lastError) {
+        showStatus('清除失败：' + chrome.runtime.lastError.message, 'error');
+        return;
+      }
+      apiKeyInput.value = '';
+      configuredTip.style.display = 'none';
+      clearButton.style.display = 'none';
+      showStatus('API Key 已清除', 'success');
+    });
+  });
 }); 

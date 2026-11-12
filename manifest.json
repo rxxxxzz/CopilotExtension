@@ -1,29 +1,35 @@
 {
   "manifest_version": 3,
-  "name": "DeepSeek Copilot 助手",
-  "version": "1.0.1",
-  "description": "基于 DeepSeek API 的浏览器侧边栏 AI 对话助手，支持多会话管理和实时对话",
+  "name": "WebCopilot",
+  "version": "1.3.0",
+  "description": "浏览器侧边栏 AI 对话助手，基于 DeepSeek API，支持多会话管理与实时对话",
   "permissions": [
     "storage",
     "contextMenus",
     "activeTab",
     "scripting",
-    "tabs"
+    "tabs",
+    "sidePanel"
   ],
   "host_permissions": [
-    "https://api.deepseek.com/*",
-    "<all_urls>"
+    "https://api.deepseek.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
   "action": {
-    "default_popup": "popup.html",
     "default_icon": {
       "30": "images/icon30.png",
       "60": "images/icon60.png",
       "90": "images/icon90.png"
     }
+  },
+  "options_ui": {
+    "page": "popup.html",
+    "open_in_tab": false
+  },
+  "side_panel": {
+    "default_path": "sidebar.html"
   },
   "icons": {
     "30": "images/icon30.png",
@@ -33,12 +39,6 @@
   "background": {
     "service_worker": "background.js"
   },
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"]
-    }
-  ],
   "commands": {
     "toggle-sidebar": {
       "suggested_key": {
@@ -54,14 +54,5 @@
       },
       "description": "翻译选中文本"
     }
-  },
-  "web_accessible_resources": [{
-    "resources": [
-      "sidebar.html",
-      "sidebar.js",
-      "markdown.js",
-      "images/*"
-    ],
-    "matches": ["<all_urls>"]
-  }]
+  }
 } 

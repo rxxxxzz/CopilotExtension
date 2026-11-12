@@ -3,10 +3,54 @@
 <head>
   <meta charset="UTF-8">
   <style>
+    :root {
+      --bg-primary: #f8f9fa;
+      --bg-secondary: #ffffff;
+      --border-color: #d9d9d9;
+      --text-primary: #000000;
+      --text-secondary: #666666;
+      --text-hint: #888888;
+      --accent-color: #1a73e8;
+      --accent-hover: #1557b0;
+      --button-disabled: #cccccc;
+      --info-bg: #e8f0fe;
+      --info-text: #1a73e8;
+      --error-bg: #fdecea;
+      --error-text: #d32f2f;
+      --success-bg: #edf7ed;
+      --success-text: #388e3c;
+      --secondary-bg: #f1f3f4;
+      --secondary-hover: #fdecea;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-primary: #202124;
+        --bg-secondary: #292a2d;
+        --border-color: #3c4043;
+        --text-primary: #e8eaed;
+        --text-secondary: #9aa0a6;
+        --text-hint: #9aa0a6;
+        --accent-color: #8ab4f8;
+        --accent-hover: #aecbfa;
+        --button-disabled: #5f6368;
+        --info-bg: #1f3554;
+        --info-text: #8ab4f8;
+        --error-bg: #4a1515;
+        --error-text: #ff8a80;
+        --success-bg: #1b3620;
+        --success-text: #81c995;
+        --secondary-bg: #35363a;
+        --secondary-hover: #4a2a2a;
+      }
+    }
+
     body {
       width: 300px;
       padding: 16px;
       font-family: system-ui, -apple-system, sans-serif;
+      background-color: var(--bg-secondary);
+      color: var(--text-primary);
     }
     .container {
       display: flex;
@@ -16,22 +60,32 @@
     input {
       width: 100%;
       padding: 8px;
-      border: 1px solid #ccc;
+      border: 1px solid var(--border-color);
       border-radius: 4px;
+      box-sizing: border-box;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+    }
+    input:focus {
+      outline: none;
+      border-color: var(--accent-color);
     }
     button {
       padding: 8px 16px;
-      background-color: #1a73e8;
-      color: white;
+      background-color: var(--accent-color);
+      color: #ffffff;
       border: none;
       border-radius: 4px;
       cursor: pointer;
     }
+    @media (prefers-color-scheme: dark) {
+      button { color: #202124; }
+    }
     button:hover {
-      background-color: #1557b0;
+      background-color: var(--accent-hover);
     }
     button:disabled {
-      background-color: #ccc;
+      background-color: var(--button-disabled);
       cursor: not-allowed;
     }
     .status {
@@ -42,31 +96,119 @@
     }
     .status.info {
       display: block;
-      color: #1a73e8;
-      background-color: #e8f0fe;
+      color: var(--info-text);
+      background-color: var(--info-bg);
     }
     .status.error {
       display: block;
-      color: #d32f2f;
-      background-color: #fdecea;
+      color: var(--error-text);
+      background-color: var(--error-bg);
     }
     .status.success {
       display: block;
-      color: #388e3c;
-      background-color: #edf7ed;
+      color: var(--success-text);
+      background-color: var(--success-bg);
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .configured-tip {
+      padding: 8px;
+      border-radius: 4px;
+      font-size: 13px;
+      color: var(--success-text);
+      background-color: var(--success-bg);
+    }
+    .button-row {
+      display: flex;
+      gap: 8px;
+    }
+    .button-row button {
+      flex: 1;
+    }
+    button.secondary {
+      background-color: var(--secondary-bg);
+      color: var(--error-text);
+      border: 1px solid var(--border-color);
+    }
+    button.secondary:hover {
+      background-color: var(--secondary-hover);
+    }
+    .hint {
+      margin: 0;
+      font-size: 12px;
+      color: var(--text-hint);
+      line-height: 1.5;
+    }
+    select {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      box-sizing: border-box;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: inherit;
+    }
+    select:focus {
+      outline: none;
+      border-color: var(--accent-color);
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-primary);
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] {
+      accent-color: var(--accent-color);
+    }
+    .checkbox-row .checkbox-hint {
+      color: var(--text-hint);
+      font-size: 12px;
     }
   </style>
 </head>
 <body>
   <div class="container">
-    <h2>DeepSeek 翻译助手</h2>
+    <h2 style="margin: 0;">WebCopilot</h2>
+    <p class="subtitle">浏览器侧边栏 AI 对话助手</p>
+    <div id="configuredTip" class="configured-tip" style="display: none;">✓ 已配置 API Key，点击扩展图标即可直接打开侧边栏</div>
     <div>
-      <label for="apiKey">API Key:</label>
-      <input type="password" id="apiKey" placeholder="请输入您的 DeepSeek API Key">
+      <label for="apiKey">DeepSeek API Key:</label>
+      <input type="password" id="apiKey" placeholder="sk-...">
     </div>
-    <button id="saveButton">保存</button>
+    <div>
+      <label for="apiProtocol">API 协议:</label>
+      <select id="apiProtocol">
+        <option value="openai">OpenAI 兼容</option>
+        <option value="anthropic">Anthropic 兼容</option>
+      </select>
+    </div>
+    <div>
+      <label for="apiModel">模型:</label>
+      <select id="apiModel">
+        <option value="deepseek-chat">deepseek-chat</option>
+        <option value="deepseek-flash">deepseek-flash</option>
+        <option value="deepseek-reasoner">deepseek-reasoner</option>
+        <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+      </select>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" id="webSearchEnabled">
+      <span>启用联网搜索<span class="checkbox-hint">（Anthropic 协议，服务端执行，额外计费）</span></span>
+    </label>
+    <div class="button-row">
+      <button id="saveButton">保存</button>
+      <button id="clearButton" class="secondary" style="display: none;">清除</button>
+    </div>
     <div id="status" class="status"></div>
+    <p class="hint">API Key 仅保存在浏览器同步存储中，用于调用 DeepSeek API，不会发送到其他服务器。</p>
   </div>
   <script src="popup.js"></script>
 </body>
-</html> 
+</html>
