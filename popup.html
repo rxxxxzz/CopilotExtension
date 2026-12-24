@@ -1,213 +1,96 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <style>
-    :root {
-      --bg-primary: #f8f9fa;
-      --bg-secondary: #ffffff;
-      --border-color: #d9d9d9;
-      --text-primary: #000000;
-      --text-secondary: #666666;
-      --text-hint: #888888;
-      --accent-color: #1a73e8;
-      --accent-hover: #1557b0;
-      --button-disabled: #cccccc;
-      --info-bg: #e8f0fe;
-      --info-text: #1a73e8;
-      --error-bg: #fdecea;
-      --error-text: #d32f2f;
-      --success-bg: #edf7ed;
-      --success-text: #388e3c;
-      --secondary-bg: #f1f3f4;
-      --secondary-hover: #fdecea;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg-primary: #202124;
-        --bg-secondary: #292a2d;
-        --border-color: #3c4043;
-        --text-primary: #e8eaed;
-        --text-secondary: #9aa0a6;
-        --text-hint: #9aa0a6;
-        --accent-color: #8ab4f8;
-        --accent-hover: #aecbfa;
-        --button-disabled: #5f6368;
-        --info-bg: #1f3554;
-        --info-text: #8ab4f8;
-        --error-bg: #4a1515;
-        --error-text: #ff8a80;
-        --success-bg: #1b3620;
-        --success-text: #81c995;
-        --secondary-bg: #35363a;
-        --secondary-hover: #4a2a2a;
-      }
-    }
-
-    body {
-      width: 300px;
-      padding: 16px;
-      font-family: system-ui, -apple-system, sans-serif;
-      background-color: var(--bg-secondary);
-      color: var(--text-primary);
-    }
-    .container {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    input {
-      width: 100%;
-      padding: 8px;
-      border: 1px solid var(--border-color);
-      border-radius: 4px;
-      box-sizing: border-box;
-      background-color: var(--bg-primary);
-      color: var(--text-primary);
-    }
-    input:focus {
-      outline: none;
-      border-color: var(--accent-color);
-    }
-    button {
-      padding: 8px 16px;
-      background-color: var(--accent-color);
-      color: #ffffff;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-    @media (prefers-color-scheme: dark) {
-      button { color: #202124; }
-    }
-    button:hover {
-      background-color: var(--accent-hover);
-    }
-    button:disabled {
-      background-color: var(--button-disabled);
-      cursor: not-allowed;
-    }
-    .status {
-      padding: 8px;
-      border-radius: 4px;
-      font-size: 14px;
-      display: none;
-    }
-    .status.info {
-      display: block;
-      color: var(--info-text);
-      background-color: var(--info-bg);
-    }
-    .status.error {
-      display: block;
-      color: var(--error-text);
-      background-color: var(--error-bg);
-    }
-    .status.success {
-      display: block;
-      color: var(--success-text);
-      background-color: var(--success-bg);
-    }
-    .subtitle {
-      margin: 0;
-      font-size: 13px;
-      color: var(--text-secondary);
-    }
-    .configured-tip {
-      padding: 8px;
-      border-radius: 4px;
-      font-size: 13px;
-      color: var(--success-text);
-      background-color: var(--success-bg);
-    }
-    .button-row {
-      display: flex;
-      gap: 8px;
-    }
-    .button-row button {
-      flex: 1;
-    }
-    button.secondary {
-      background-color: var(--secondary-bg);
-      color: var(--error-text);
-      border: 1px solid var(--border-color);
-    }
-    button.secondary:hover {
-      background-color: var(--secondary-hover);
-    }
-    .hint {
-      margin: 0;
-      font-size: 12px;
-      color: var(--text-hint);
-      line-height: 1.5;
-    }
-    select {
-      width: 100%;
-      padding: 8px;
-      border: 1px solid var(--border-color);
-      border-radius: 4px;
-      box-sizing: border-box;
-      background-color: var(--bg-primary);
-      color: var(--text-primary);
-      font-family: inherit;
-    }
-    select:focus {
-      outline: none;
-      border-color: var(--accent-color);
-    }
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 13px;
-      color: var(--text-primary);
-      cursor: pointer;
-    }
-    .checkbox-row input[type="checkbox"] {
-      accent-color: var(--accent-color);
-    }
-    .checkbox-row .checkbox-hint {
-      color: var(--text-hint);
-      font-size: 12px;
-    }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebCopilot 设置</title>
+  <link rel="stylesheet" href="settings.css">
 </head>
 <body>
-  <div class="container">
-    <h2 style="margin: 0;">WebCopilot</h2>
-    <p class="subtitle">浏览器侧边栏 AI 对话助手</p>
-    <div id="configuredTip" class="configured-tip" style="display: none;">✓ 已配置 API Key，点击扩展图标即可直接打开侧边栏</div>
-    <div>
-      <label for="apiKey">DeepSeek API Key:</label>
-      <input type="password" id="apiKey" placeholder="sk-...">
+  <div class="app">
+    <header class="hero">
+      <div class="hero-main">
+        <img class="hero-logo" src="images/icon60.png" alt="" width="42" height="42">
+        <div>
+          <h1>WebCopilot</h1>
+          <p class="hero-subtitle">DeepSeek 驱动的浏览器侧边栏助手</p>
+        </div>
+        <span id="configuredBadge" class="badge" style="display: none;">已连接</span>
+      </div>
+      <div id="configuredTip" class="callout" style="display: none;">✓ 已配置 API Key，点击扩展图标即可直接打开侧边栏</div>
+    </header>
+
+    <main>
+      <section class="card">
+        <div class="card-head">
+          <h2>模型与密钥</h2>
+          <span class="card-tag">DeepSeek</span>
+        </div>
+        <div class="field">
+          <label for="apiKey">API Key</label>
+          <div class="input-row">
+            <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off" spellcheck="false">
+            <button type="button" id="toggleApiKeyButton" class="icon-btn" title="显示 / 隐藏 API Key" aria-label="显示或隐藏 API Key">👁</button>
+          </div>
+          <p class="hint">保存在浏览器同步存储中，仅用于访问 DeepSeek API；保存前会先验证 Key。</p>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label for="apiProtocol">API 协议</label>
+            <select id="apiProtocol">
+              <option value="openai">OpenAI 兼容</option>
+              <option value="anthropic">Anthropic 兼容</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="apiModel">模型</label>
+            <select id="apiModel">
+              <option value="deepseek-chat">deepseek-chat</option>
+              <option value="deepseek-flash">deepseek-flash</option>
+              <option value="deepseek-reasoner">deepseek-reasoner</option>
+              <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+            </select>
+          </div>
+        </div>
+        <label class="toggle-row" for="webSearchEnabled">
+          <input type="checkbox" id="webSearchEnabled">
+          <span class="toggle-copy">
+            <span class="toggle-title">联网搜索</span>
+            <span class="toggle-desc">Anthropic 协议下使用 DeepSeek 服务端 web_search 工具；搜索与后续摘要额外计费。</span>
+          </span>
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>FreeHand 浏览器代理</h2>
+          <span class="card-tag accent">实验</span>
+        </div>
+        <label class="toggle-row" for="freehandEnabled">
+          <input type="checkbox" id="freehandEnabled">
+          <span class="toggle-copy">
+            <span class="toggle-title">启用 FreeHand 模式</span>
+            <span class="toggle-desc">模型可调用浏览器工具读取当前网页、标签页和选中文本，也可查找、滚动、打开或点击（需要时会先确认）。</span>
+          </span>
+        </label>
+        <div class="permission-row">
+          <div class="permission-copy">
+            <span class="toggle-title">读取任意标签页（可选）</span>
+            <span class="toggle-desc" id="pagePermissionText">正在检查…</span>
+            <button type="button" id="openSiteAccess" class="link-button">在扩展管理页中调整网站访问权限</button>
+          </div>
+          <button type="button" id="grantPagePermission" class="btn ghost">授权所有网站</button>
+        </div>
+        <p class="hint">目前仅支持 DeepSeek Chat Completions 接口（使用上面所选的模型）。</p>
+      </section>
+    </main>
+
+    <div class="actions">
+      <button id="saveButton" class="btn primary">保存设置</button>
+      <button id="clearButton" class="btn danger" style="display: none;">清除 API Key</button>
     </div>
-    <div>
-      <label for="apiProtocol">API 协议:</label>
-      <select id="apiProtocol">
-        <option value="openai">OpenAI 兼容</option>
-        <option value="anthropic">Anthropic 兼容</option>
-      </select>
-    </div>
-    <div>
-      <label for="apiModel">模型:</label>
-      <select id="apiModel">
-        <option value="deepseek-chat">deepseek-chat</option>
-        <option value="deepseek-flash">deepseek-flash</option>
-        <option value="deepseek-reasoner">deepseek-reasoner</option>
-        <option value="deepseek-v4-pro">deepseek-v4-pro</option>
-      </select>
-    </div>
-    <label class="checkbox-row">
-      <input type="checkbox" id="webSearchEnabled">
-      <span>启用联网搜索<span class="checkbox-hint">（Anthropic 协议，服务端执行，额外计费）</span></span>
-    </label>
-    <div class="button-row">
-      <button id="saveButton">保存</button>
-      <button id="clearButton" class="secondary" style="display: none;">清除</button>
-    </div>
-    <div id="status" class="status"></div>
-    <p class="hint">API Key 仅保存在浏览器同步存储中，用于调用 DeepSeek API，不会发送到其他服务器。</p>
+    <div id="status" class="status" role="status"></div>
+    <p class="footnote">对话数据保存在本地 · 网页内容仅在 FreeHand 读取时发送给 DeepSeek</p>
   </div>
   <script src="popup.js"></script>
 </body>

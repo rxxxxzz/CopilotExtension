@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WebCopilot",
-  "version": "1.3.0",
-  "description": "浏览器侧边栏 AI 对话助手，基于 DeepSeek API，支持多会话管理与实时对话",
+  "version": "1.4.0",
+  "description": "浏览器侧边栏 AI 助手，支持 DeepSeek 对话、联网搜索与 FreeHand 浏览器代理（读取/操作当前网页）",
   "permissions": [
     "storage",
     "contextMenus",
@@ -12,7 +12,9 @@
     "sidePanel"
   ],
   "host_permissions": [
-    "https://api.deepseek.com/*"
+    "https://api.deepseek.com/*",
+    "http://*/*",
+    "https://*/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

@@ -484,8 +484,177 @@
       padding: 0;
       font-size: inherit;
     }
+
+    /* ---- FreeHand 浏览器代理 ---- */
+    .freehand-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 0 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      min-width: 0;
+    }
+
+    .freehand-toggle {
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-secondary);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .freehand-toggle:hover {
+      border-color: var(--accent-color);
+      color: var(--accent-color);
+    }
+
+    .freehand-toggle.active {
+      background-color: var(--accent-color);
+      border-color: var(--accent-color);
+      color: var(--bg-secondary);
+    }
+
+    .freehand-hint {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+
+    .freehand-confirm {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--accent-color);
+      border-radius: 6px;
+      background-color: var(--info-bg, var(--active-bg));
+      color: var(--text-primary);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .freehand-confirm[hidden] {
+      display: none;
+    }
+
+    .freehand-confirm-text {
+      flex: 1;
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .freehand-confirm-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .freehand-confirm-actions button {
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-secondary);
+      color: var(--text-primary);
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .freehand-confirm-actions button.primary {
+      background-color: var(--accent-color);
+      border-color: var(--accent-color);
+      color: var(--bg-secondary);
+    }
+
+    .freehand-steps {
+      margin: 0 0 8px;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      background-color: var(--bg-primary);
+      overflow: hidden;
+      font-size: 12px;
+    }
+
+    .freehand-steps-header {
+      padding: 4px 8px;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .freehand-step {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 4px 8px;
+      border-top: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+
+    .freehand-step:first-of-type {
+      border-top: none;
+    }
+
+    .freehand-step-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background-color: var(--text-secondary);
+      flex-shrink: 0;
+      align-self: center;
+    }
+
+    .freehand-step.done .freehand-step-dot { background-color: #2e7d32; }
+    .freehand-step.error .freehand-step-dot { background-color: #c62828; }
+    .freehand-step.denied .freehand-step-dot { background-color: #f39c12; }
+    .freehand-step.running .freehand-step-dot {
+      animation: freehand-pulse 1s ease-in-out infinite;
+    }
+
+    .freehand-step-index {
+      color: var(--text-secondary);
+      flex-shrink: 0;
+      font-family: monospace;
+    }
+
+    .freehand-step-label {
+      color: var(--text-primary);
+      flex-shrink: 0;
+    }
+
+    .freehand-step-detail {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .freehand-step.error .freehand-step-detail,
+    .freehand-step.error .freehand-step-label { color: var(--message-error-text); }
+
+    .freehand-step-time {
+      flex-shrink: 0;
+      font-family: monospace;
+      opacity: 0.8;
+    }
+
+    @keyframes freehand-pulse {
+      0%, 100% { opacity: 0.35; }
+      50% { opacity: 1; }
+    }
   </style>
   <script src="markdown.js"></script>
+  <script src="freehand.js"></script>
 </head>
 <body>
   <div class="sidebar">
@@ -497,6 +666,18 @@
   <div class="main-content">
     <div class="messages-container">
       <div id="messages"></div>
+      <div id="freehandConfirm" class="freehand-confirm" hidden>
+        <span id="freehandConfirmText" class="freehand-confirm-text"></span>
+        <span class="freehand-confirm-actions">
+          <button id="freehandConfirmAllow" class="primary">允许</button>
+          <button id="freehandConfirmDeny">拒绝</button>
+        </span>
+      </div>
+      <div class="freehand-bar" id="freehandBar">
+        <button id="freehandToggle" class="freehand-toggle" aria-pressed="false"
+                title="切换 FreeHand 浏览器代理：模型可以调用浏览器工具读取当前网页">FreeHand · 关</button>
+        <span class="freehand-hint" id="freehandHint">未开启：纯聊天</span>
+      </div>
       <div class="input-container">
         <textarea id="userInput" placeholder="输入消息..." rows="1"></textarea>
         <button id="sendButton">发送</button>

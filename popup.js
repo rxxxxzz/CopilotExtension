@@ -4,15 +4,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const clearButton = document.getElementById('clearButton');
   const statusDiv = document.getElementById('status');
   const configuredTip = document.getElementById('configuredTip');
+  const configuredBadge = document.getElementById('configuredBadge');
   const apiProtocolSelect = document.getElementById('apiProtocol');
   const apiModelSelect = document.getElementById('apiModel');
   const webSearchCheckbox = document.getElementById('webSearchEnabled');
+  const freehandCheckbox = document.getElementById('freehandEnabled');
+  const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
+  const pagePermissionText = document.getElementById('pagePermissionText');
+  const grantPagePermissionButton = document.getElementById('grantPagePermission');
+  const openSiteAccessButton = document.getElementById('openSiteAccess');
+
+  const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 
   // 各协议的默认模型
   const DEFAULT_MODELS = {
     openai: 'deepseek-chat',
     anthropic: 'deepseek-flash'
   };
+
+  function setConfiguredUi(hasKey) {
+    configuredTip.style.display = hasKey ? 'block' : 'none';
+    if (configuredBadge) configuredBadge.style.display = hasKey ? '' : 'none';
+    clearButton.style.display = hasKey ? '' : 'none';
+  }
 
   // 协议联动：切换协议时更新默认模型，联网搜索仅 Anthropic 协议可用
   function applyProtocolUi(syncModel) {
@@ -24,13 +38,62 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   apiProtocolSelect.addEventListener('change', () => applyProtocolUi(true));
 
+  function permissionsContains() {
+    return new Promise((resolve) => {
+      try {
+        chrome.permissions.contains({ origins: PAGE_ORIGINS }, (value) => {
+          void chrome.runtime.lastError;
+          resolve(Boolean(value));
+        });
+      } catch (error) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function refreshPagePermission() {
+    if (!pagePermissionText || !grantPagePermissionButton) return;
+    const granted = await permissionsContains();
+    pagePermissionText.textContent = granted
+      ? '已授权：FreeHand 可以读取任意 http/https 标签页。'
+      : '可选：授予后 FreeHand 可读取任意标签页；不授予也能读取当前标签页（点击扩展图标时临时授权）。';
+    grantPagePermissionButton.textContent = granted ? '已授权' : '授权所有网站';
+    grantPagePermissionButton.disabled = granted;
+  }
+
+  if (chrome.permissions && chrome.permissions.onAdded) {
+    chrome.permissions.onAdded.addListener(() => refreshPagePermission());
+    chrome.permissions.onRemoved.addListener(() => refreshPagePermission());
+  }
+
+  if (grantPagePermissionButton) {
+    grantPagePermissionButton.addEventListener('click', () => {
+      // 用普通扩展标签页中的授权页来申请权限（侧边栏/选项窗口里的运行时申请不一定弹提示）
+      chrome.tabs.create({ url: chrome.runtime.getURL('permission.html') });
+    });
+  }
+
+  if (openSiteAccessButton) {
+    openSiteAccessButton.addEventListener('click', () => {
+      chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
+    });
+  }
+
+  if (toggleApiKeyButton) {
+    toggleApiKeyButton.addEventListener('click', () => {
+      const show = apiKeyInput.type === 'password';
+      apiKeyInput.type = show ? 'text' : 'password';
+      toggleApiKeyButton.textContent = show ? '🙈' : '👁';
+      toggleApiKeyButton.title = show ? '隐藏 API Key' : '显示 API Key';
+    });
+  }
+
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
-      configuredTip.style.display = 'block';
-      clearButton.style.display = '';
     }
+    setConfiguredUi(Boolean(result.deepseekApiKey));
     apiProtocolSelect.value = result.apiProtocol === 'anthropic' ? 'anthropic' : 'openai';
     if (result.apiModel && [...apiModelSelect.options].some(o => o.value === result.apiModel)) {
       apiModelSelect.value = result.apiModel;
@@ -38,8 +101,11 @@ document.addEventListener('DOMContentLoaded', () => {
       apiModelSelect.value = DEFAULT_MODELS[apiProtocolSelect.value];
     }
     webSearchCheckbox.checked = Boolean(result.webSearchEnabled);
+    freehandCheckbox.checked = Boolean(result.freehandEnabled);
     applyProtocolUi(false);
   });
+
+  refreshPagePermission();
 
   // 验证 API Key（按所选协议调用对应端点）
   async function validateApiKey(apiKey) {
@@ -95,7 +161,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 保存 API key
   saveButton.addEventListener('click', async () => {
     const apiKey = apiKeyInput.value.trim();
-    
+
     if (!apiKey) {
       showStatus('请输入 API Key', 'error');
       return;
@@ -105,14 +171,15 @@ document.addEventListener('DOMContentLoaded', () => {
       // 验证 API Key
       showStatus('正在验证 API Key...', 'info');
       await validateApiKey(apiKey);
-      
+
       // 保存 API Key 与接口设置
       await new Promise((resolve, reject) => {
         chrome.storage.sync.set({
           deepseekApiKey: apiKey,
           apiProtocol: apiProtocolSelect.value,
           apiModel: apiModelSelect.value,
-          webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked
+          webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked,
+          freehandEnabled: freehandCheckbox.checked
         }, () => {
           if (chrome.runtime.lastError) {
             reject(chrome.runtime.lastError);
@@ -122,9 +189,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       });
 
-      showStatus('API Key 已保存，点击扩展图标即可随时打开侧边栏', 'success');
-      configuredTip.style.display = 'block';
-      clearButton.style.display = '';
+      showStatus('设置已保存，点击扩展图标即可打开侧边栏', 'success');
+      setConfiguredUi(true);
+      refreshPagePermission();
 
       // 保存成功后直接打开原生侧边栏（在"选项"设置窗口中打开时跳过）
       try {
@@ -142,20 +209,20 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (error) {
       console.error('WebCopilot: Error saving API key:', error);
-      showStatus('保存 API Key 失败', 'error');
+      showStatus('保存失败：' + (error && error.message ? error.message : String(error)), 'error');
     }
   });
 
   function showStatus(message, type) {
     statusDiv.textContent = message;
     statusDiv.className = 'status ' + type;
-    
+
     if (type === 'success') {
       setTimeout(() => {
         statusDiv.className = 'status';
-      }, 2000);
+      }, 2500);
     }
-    
+
     // 在验证过程中禁用保存按钮
     saveButton.disabled = type === 'info';
   }
@@ -171,9 +238,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       apiKeyInput.value = '';
-      configuredTip.style.display = 'none';
-      clearButton.style.display = 'none';
+      setConfiguredUi(false);
       showStatus('API Key 已清除', 'success');
     });
   });
-}); 
+});

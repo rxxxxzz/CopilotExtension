@@ -32,6 +32,124 @@ const sendButton = document.getElementById('sendButton');
 const newChatButton = document.getElementById('newChatButton');
 const chatList = document.getElementById('chatList');
 
+// FreeHand 浏览器代理
+const freeHandApi = window.FreeHand;
+const freehandToggleButton = document.getElementById('freehandToggle');
+const freehandHint = document.getElementById('freehandHint');
+const freehandConfirm = document.getElementById('freehandConfirm');
+const freehandConfirmText = document.getElementById('freehandConfirmText');
+const freehandConfirmAllow = document.getElementById('freehandConfirmAllow');
+const freehandConfirmDeny = document.getElementById('freehandConfirmDeny');
+let freehandEnabled = false;
+let freehandConfirmFinish = null;
+
+// ---- FreeHand UI ----
+
+function shortText(value, max) {
+  const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function setFreehandUi() {
+  freehandToggleButton.classList.toggle('active', freehandEnabled);
+  freehandToggleButton.setAttribute('aria-pressed', freehandEnabled ? 'true' : 'false');
+  freehandToggleButton.textContent = freehandEnabled ? 'FreeHand · 开' : 'FreeHand · 关';
+  freehandHint.textContent = freehandEnabled
+    ? '已开启：可读取当前标签页（点扩展图标授权）'
+    : '未开启：纯聊天';
+  userInput.placeholder = freehandEnabled
+    ? '输入问题，FreeHand 会按需读取当前网页...'
+    : '输入消息...';
+}
+
+freehandToggleButton.addEventListener('click', () => {
+  freehandEnabled = !freehandEnabled;
+  chrome.storage.sync.set({ freehandEnabled: freehandEnabled });
+  setFreehandUi();
+});
+
+// 点击类操作需要用户在侧边栏内确认
+function askFreehandConfirm(request, signal) {
+  return new Promise((resolve) => {
+    if (freehandConfirmFinish) freehandConfirmFinish(false);
+    let finished = false;
+    const onAbort = () => finish(false);
+    const finish = (allowed) => {
+      if (finished) return;
+      finished = true;
+      freehandConfirmFinish = null;
+      freehandConfirm.hidden = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(allowed);
+    };
+    freehandConfirmFinish = finish;
+    const page = request.tabTitle ? `「${shortText(request.tabTitle, 40)}」` : '当前页面';
+    freehandConfirmText.textContent =
+      `FreeHand 想在${page}中点击 “${shortText(request.text, 60)}”。允许这次点击吗？`;
+    freehandConfirm.hidden = false;
+    freehandConfirmAllow.onclick = () => finish(true);
+    freehandConfirmDeny.onclick = () => finish(false);
+    if (signal) {
+      if (signal.aborted) finish(false);
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function formatStepDuration(ms) {
+  if (!Number.isFinite(ms)) return '';
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function buildFreehandStepsElement(message) {
+  const steps = message && Array.isArray(message.freehandSteps) ? message.freehandSteps : null;
+  if (!steps || !steps.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'freehand-steps';
+  const header = document.createElement('div');
+  header.className = 'freehand-steps-header';
+  header.textContent = `FreeHand · ${steps.length} 个步骤` +
+    (steps.some((step) => step.state === 'running') ? ' · 进行中…' : '');
+  wrap.appendChild(header);
+  steps.forEach((step, index) => {
+    const row = document.createElement('div');
+    row.className = `freehand-step ${step.state || 'done'}`;
+    const dot = document.createElement('span');
+    dot.className = 'freehand-step-dot';
+    const number = document.createElement('span');
+    number.className = 'freehand-step-index';
+    number.textContent = String(index + 1);
+    const label = document.createElement('span');
+    label.className = 'freehand-step-label';
+    label.textContent = step.label || step.tool || '';
+    const detail = document.createElement('span');
+    detail.className = 'freehand-step-detail';
+    const parts = [];
+    if (step.detail) parts.push(step.detail);
+    if (step.summary) parts.push(step.summary);
+    detail.textContent = parts.join(' · ');
+    detail.title = detail.textContent;
+    const time = document.createElement('span');
+    time.className = 'freehand-step-time';
+    if (step.state !== 'running' && step.durationMs != null) {
+      time.textContent = formatStepDuration(step.durationMs);
+    }
+    row.append(dot, number, label, detail, time);
+    wrap.appendChild(row);
+  });
+  return wrap;
+}
+
+function renderFreehandSteps(messageElement, message) {
+  if (!messageElement) return;
+  const contentDiv = messageElement.querySelector('.message-content');
+  if (!contentDiv) return;
+  const old = messageElement.querySelector('.freehand-steps');
+  if (old) old.remove();
+  const stepsEl = buildFreehandStepsElement(message);
+  if (stepsEl) contentDiv.insertAdjacentElement('afterend', stepsEl);
+}
+
 // 存储限制（4MB = 4 * 1024 * 1024 字节）
 const STORAGE_LIMIT = 4 * 1024 * 1024;
 
@@ -444,6 +562,12 @@ function createMessageElement(message) {
 
   messageDiv.appendChild(contentDiv);
 
+  // FreeHand 工具调用步骤（历史消息切换回来时也要显示）
+  if (message.type === 'assistant' && Array.isArray(message.freehandSteps) && message.freehandSteps.length) {
+    const stepsEl = buildFreehandStepsElement(message);
+    if (stepsEl) messageDiv.appendChild(stepsEl);
+  }
+
   // 为助手消息添加状态区域，即使没有状态也添加
   if (message.type === 'assistant') {
     const statusArea = document.createElement('div');
@@ -817,6 +941,136 @@ function parseStreamLine(apiSettings, line) {
   }
 }
 
+// FreeHand 浏览器代理：一个用户回合内运行“模型 → 工具 → 模型”的循环，
+// 工具调用/步骤展示与普通聊天的消息/状态保存共用同一套 UI 数据结构。
+async function runFreehandTurn(apiSettings, apiKey, conversation) {
+  const chatId = currentChatId;
+  const messageElement = await addMessage('', 'assistant');
+  loadingMessageElement = messageElement;
+  loadingStartTime = Date.now();
+  await updateStatus(chatId, '', 'FreeHand 正在连接 DeepSeek...');
+
+  const assistantMessage = messages[messages.length - 1];
+  assistantMessage.freehandSteps = [];
+  currentController = new AbortController();
+  const signal = currentController.signal;
+  let streamedText = '';
+  let lastReasoningAt = 0;
+  let lastTextStatusAt = 0;
+
+  const latestAssistant = () => {
+    const chat = chats.find((c) => c.id === chatId);
+    if (!chat) return assistantMessage;
+    const last = chat.messages[chat.messages.length - 1];
+    return last && last.type === 'assistant' ? last : assistantMessage;
+  };
+  const refreshStepsUi = () => {
+    if (chatId !== currentChatId) return;
+    const el = messagesContainer.lastElementChild;
+    if (el) renderFreehandSteps(el, latestAssistant());
+  };
+
+  try {
+    const result = await freeHandApi.runFreeHandAgent({
+      apiKey: apiKey,
+      model: apiSettings.apiModel || 'deepseek-chat',
+      conversation: conversation,
+      signal: signal,
+      executeBrowser: (args) => freeHandApi.executeBrowserTool(args, {
+        approve: (request) => askFreehandConfirm(request, signal)
+      }),
+      onText: (delta, allText) => {
+        streamedText = allText;
+        void updateStreamContent(chatId, streamedText);
+        const now = Date.now();
+        if (now - lastTextStatusAt > 1200) {
+          lastTextStatusAt = now;
+          void updateStatus(chatId, streamedText, 'FreeHand 正在生成回复…');
+        }
+      },
+      onReasoning: () => {
+        const now = Date.now();
+        if (now - lastReasoningAt > 1200) {
+          lastReasoningAt = now;
+          void updateStatus(chatId, streamedText, 'DeepSeek 正在思考…');
+        }
+      },
+      onToolStart: (step) => {
+        const message = latestAssistant();
+        if (!Array.isArray(message.freehandSteps)) message.freehandSteps = [];
+        message.freehandSteps.push({
+          id: step.id,
+          tool: step.tool,
+          action: step.action,
+          label: step.label,
+          detail: step.detail,
+          state: 'running',
+          startedAt: step.startedAt
+        });
+        refreshStepsUi();
+        void updateStatus(chatId, streamedText,
+          `FreeHand 正在${step.label}${step.detail ? `（${step.detail}）` : ''}…`);
+        void saveChats();
+      },
+      onToolEnd: (step) => {
+        const message = latestAssistant();
+        const list = Array.isArray(message.freehandSteps) ? message.freehandSteps : [];
+        const row = list.find((item) => item.id === step.id && item.state === 'running') ||
+          [...list].reverse().find((item) => item.id === step.id);
+        if (row) {
+          row.state = step.state || 'done';
+          row.summary = step.summary || '';
+          row.durationMs = step.durationMs || 0;
+        }
+        refreshStepsUi();
+        const prefix = step.state === 'error' || step.state === 'denied'
+          ? 'FreeHand 未完成'
+          : 'FreeHand 已完成';
+        void updateStatus(chatId, streamedText,
+          `${prefix}${step.label}${step.summary ? `：${step.summary}` : ''}`);
+        void saveChats();
+      },
+      onNote: (note) => {
+        const message = latestAssistant();
+        message.freehandUsage = {
+          turns: note.turn,
+          contextChars: note.contextChars,
+          totalTokens: note.totalTokens,
+          promptTokens: note.promptTokens,
+          completionTokens: note.completionTokens,
+          elapsedSec: note.elapsedSec
+        };
+        void updateStatus(chatId, streamedText,
+          `FreeHand 第 ${note.turn} 步 · 上下文 ${note.contextChars} 字符 · 已用 ${note.totalTokens} tokens · ${note.elapsedSec}s`);
+        void saveChats();
+      }
+    });
+
+    const message = latestAssistant();
+    message.freehandUsage = { ...result.usage, turns: result.turns };
+    if (result.stoppedReason === 'max_steps') {
+      await updateStatus(chatId, streamedText,
+        `已达到最大步数（${result.turns}），FreeHand 已停止`, 'warning');
+    } else if (result.finishReason === 'length') {
+      await updateStatus(chatId, streamedText, '回复达到长度上限，可能不完整', 'warning');
+    } else {
+      await updateStatus(chatId, streamedText,
+        `FreeHand 完成 · ${result.turns} 步 · ${result.usage.totalTokens} tokens`, 'success');
+    }
+    await saveChats();
+  } catch (error) {
+    console.error('WebCopilot: FreeHand 错误:', error);
+    const aborted = error && (error.name === 'AbortError' || error.message === '对话已取消');
+    await updateStatus(chatId, streamedText,
+      aborted ? '用户取消了对话' : (error && error.message ? error.message : String(error)),
+      aborted ? 'warning' : 'error');
+  } finally {
+    if (currentController && currentController.signal === signal) currentController = null;
+    refreshStepsUi();
+    await saveChats();
+  }
+}
+
 // 发送消息
 async function sendMessage() {
   const message = userInput.value.trim();
@@ -843,14 +1097,28 @@ async function sendMessage() {
     await addMessage(message, 'user');
     userInput.value = '';
 
-    // 读取 API 设置（Key、协议、模型、联网搜索）
+    // 读取 API 设置（Key、协议、模型、联网搜索、FreeHand）
     const apiSettings = await new Promise((resolve) => {
-      chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], resolve);
+      chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled'], resolve);
     });
     const apiKey = apiSettings.deepseekApiKey;
 
     if (!apiKey) {
       throw new Error('尚未配置 API Key，请右键点击扩展图标，选择"选项"进行设置');
+    }
+
+    // FreeHand 浏览器代理：模型通过工具调用读取/操作网页（目前只支持 DeepSeek Chat Completions）
+    if (apiSettings.freehandEnabled) {
+      const conversation = [];
+      for (const msg of messages) {
+        if (msg.type === 'error') continue;
+        conversation.push({
+          role: msg.type === 'user' ? 'user' : 'assistant',
+          content: msg.content || ''
+        });
+      }
+      await runFreehandTurn(apiSettings, apiKey, conversation);
+      return;
     }
 
     // 准备消息历史（合并连续同角色消息；Anthropic 协议要求 user/assistant 交替）
@@ -1091,6 +1359,12 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
       }
     }
   }
+
+  // 设置页或另一个侧边栏切换了 FreeHand
+  if (namespace === 'sync' && changes.freehandEnabled) {
+    freehandEnabled = Boolean(changes.freehandEnabled.newValue);
+    setFreehandUi();
+  }
 });
 
 // 添加样式
@@ -1215,4 +1489,9 @@ style.textContent = `
 document.head.appendChild(style);
 
 // 初始化
-loadChats(); 
+setFreehandUi();
+chrome.storage.sync.get(['freehandEnabled'], (result) => {
+  freehandEnabled = Boolean(result.freehandEnabled);
+  setFreehandUi();
+});
+loadChats();

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>允许读取网页 · WebCopilot</title>
+  <link rel="stylesheet" href="settings.css">
+  <style>
+    body {
+      width: auto;
+      max-width: none;
+      min-height: 100vh;
+    }
+
+    .permission-wrap {
+      width: min(560px, calc(100vw - 32px));
+      margin: 48px auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .permission-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.8;
+    }
+
+    .permission-list li {
+      margin: 2px 0;
+    }
+
+    .code-chip {
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+    }
+
+    .permission-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .permission-actions .btn.primary {
+      flex: 1 1 220px;
+    }
+
+    .permission-actions .btn.ghost {
+      padding: 9px 14px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="permission-wrap">
+    <header class="hero">
+      <div class="hero-main">
+        <img class="hero-logo" src="images/icon60.png" alt="" width="42" height="42">
+        <div>
+          <h1 style="font-size: 19px;">允许读取网页</h1>
+          <p class="hero-subtitle">让 FreeHand 在需要时查看当前网页</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>网页读取权限</h2>
+        <span class="card-tag accent" id="permStatus">检查中…</span>
+      </div>
+      <p class="toggle-desc" id="permDesc" style="margin: 0;">正在检查扩展的网站访问权限…</p>
+      <ul class="permission-list">
+        <li>只读取 http / https 网页；<span class="code-chip">chrome://</span> 等浏览器页面无法读取。</li>
+        <li>只读当前网页的话也可以不在这里授权：点击扩展图标打开侧边栏时，Chrome 会临时授权当前标签页；切换或刷新标签页后重新点一下图标即可。</li>
+        <li>仅在 FreeHand 调用 <span class="code-chip">browser read</span> 等工具时读取，读取内容会发送给 DeepSeek 生成回答。</li>
+        <li>点击网页元素前，仍会在侧边栏请求你确认。</li>
+      </ul>
+      <div class="permission-actions">
+        <button id="grantPermissionButton" class="btn primary" type="button">允许访问所有网站</button>
+        <button id="manageExtensionsButton" class="btn ghost" type="button">打开扩展管理页</button>
+      </div>
+      <div id="permissionStatus" class="status" role="status"></div>
+      <p class="hint">如果点击授权后 Chrome 没有弹出提示：打开扩展管理页 → 本扩展的“网站访问权限” → 选择“在所有网站上”，然后回到这里刷新状态；也可以重新打开侧边栏后再试。</p>
+    </section>
+
+    <p class="footnote">完成后关闭本页，回到侧边栏即可使用 FreeHand。</p>
+  </div>
+  <script src="permission.js"></script>
+</body>
+</html>

@@ -1,13 +1,21 @@
 // WebCopilot 后台服务脚本
 console.log('WebCopilot: Background script loaded');
 
-// 点击扩展图标直接打开原生侧边栏（未配置 API Key 时图标会挂上设置页 popup，优先弹出设置页）
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((e) => {
+// 不用 sidePanel.setPanelBehavior({ openPanelOnActionClick: true })：
+// 那样点击扩展图标打开的侧边栏不会获得 activeTab 的临时页面权限。
+// 改为在 action.onClicked 里同步调用 sidePanel.open，让这次点击同时授予 activeTab，
+// 这样即使 Chrome 的“网站访问权限”被设为“在点击扩展程序时”，FreeHand 也能读取当前标签页。
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((e) => {
   console.error('WebCopilot: Error setting panel behavior:', e);
 });
 
+chrome.action.onClicked.addListener((tab) => {
+  if (!tab || !tab.id) return;
+  openSidebar(tab.id);
+});
+
 // 根据是否已配置 API Key 切换扩展图标点击行为：
-// 未配置 → 点击弹出设置页；已配置 → 点击直接打开侧边栏（openPanelOnActionClick）
+// 未配置 → 点击弹出设置页；已配置 → action.onClicked 打开侧边栏并授予 activeTab
 async function updateActionPopup() {
   const result = await chrome.storage.sync.get(['deepseekApiKey']);
   const hasApiKey = Boolean(result.deepseekApiKey);
@@ -21,6 +29,7 @@ updateActionPopup().catch((e) => {
 });
 
 // 打开原生侧边栏（任何页面均可用，包括 Chrome 主页和 chrome:// 页面）
+// 注意：必须在用户手势（action.onClicked / commands）中同步调用，才能同时保留 activeTab 授权
 async function openSidebar(tabId) {
   try {
     await chrome.sidePanel.open({ tabId: tabId });
