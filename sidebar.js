@@ -39,6 +39,7 @@ const freehandHint = document.getElementById('freehandHint');
 const freehandConfirm = document.getElementById('freehandConfirm');
 const freehandConfirmText = document.getElementById('freehandConfirmText');
 const freehandConfirmAllow = document.getElementById('freehandConfirmAllow');
+const freehandConfirmAllowAll = document.getElementById('freehandConfirmAllowAll');
 const freehandConfirmDeny = document.getElementById('freehandConfirmDeny');
 const freehandCdpButton = document.getElementById('freehandCdpButton');
 let freehandEnabled = false;
@@ -90,7 +91,7 @@ freehandToggleButton.addEventListener('click', () => {
 });
 
 // 点击类操作需要用户在侧边栏内确认
-function askFreehandConfirm(request, signal) {
+function askFreehandConfirm(request, signal, onAllowAll) {
   return new Promise((resolve) => {
     if (freehandConfirmFinish) freehandConfirmFinish(false);
     let finished = false;
@@ -129,6 +130,10 @@ function askFreehandConfirm(request, signal) {
       `FreeHand 想在${page}中${actionText}。允许这次操作吗？`;
     freehandConfirm.hidden = false;
     freehandConfirmAllow.onclick = () => finish(true);
+    freehandConfirmAllowAll.onclick = () => {
+      if (typeof onAllowAll === 'function') onAllowAll();
+      finish(true);
+    };
     freehandConfirmDeny.onclick = () => finish(false);
     if (signal) {
       if (signal.aborted) finish(false);
@@ -995,6 +1000,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
   assistantMessage.freehandSteps = [];
   currentController = new AbortController();
   const signal = currentController.signal;
+  let autoApproveTurn = false;
   let streamedText = '';
   let lastReasoningAt = 0;
   let lastTextStatusAt = 0;
@@ -1018,7 +1024,13 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       conversation: conversation,
       signal: signal,
       executeBrowser: (args) => freeHandApi.executeBrowserTool(args, {
-        approve: (request) => askFreehandConfirm(request, signal),
+        approve: (request) => {
+          if (autoApproveTurn) return Promise.resolve(true);
+          return askFreehandConfirm(request, signal, () => {
+            autoApproveTurn = true;
+            void updateStatus(chatId, streamedText, '已一键允许本轮 FreeHand 全部操作', 'success');
+          });
+        },
         isCdpEnabled: () => freehandCdpEnabled
       }),
       onText: (delta, allText) => {

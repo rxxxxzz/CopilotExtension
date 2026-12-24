@@ -145,7 +145,7 @@ POST https://api.deepseek.com/v1/chat/completions
 | action | 注入的页面脚本 | 作用 |
 | --- | --- | --- |
 | `snapshot` | `snapshotInTab` | 默认语义交互第一步：DOM + ARIA 控件树（open shadow root 也遍历），每项 `e1…` ref；含 role/name/value/state/options；`maxElements` 默认 120、最大 300；密码值打码 |
-| `act` | `actOnRefInTab` | 用最近一次 snapshot 的 ref 操作：`click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`（click/fill/select/press 需确认）；`fill/select/press` 用 `value`；DOM 事件 `isTrusted=false` |
+| `act` | `actOnRefInTab` | 用最近一次 snapshot 的 ref 操作：`click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`（click/fill/select/press 默认需确认，可一键允许本轮）；`fill/select/press` 用 `value`；DOM 事件 `isTrusted=false` |
 | `read` | `extractPageInTab` | 标题、URL、描述、语言、`article`/`main` 正文（≥200 字符则取最长者，否则 body）、选中文本、可选链接；`maxChars` 默认 12000，最大 30000 |
 | `tabs` | — | `chrome.tabs.query({})`，active 优先；返回 tabId / 标题 / URL |
 | `selection` | `selectionInTab` | `window.getSelection()`，最长 12000 字符 |
@@ -155,7 +155,7 @@ POST https://api.deepseek.com/v1/chat/completions
 | `open` | — | 新标签页打开 http(s) URL，并轮询到 `status === 'complete'`（最多 8 秒） |
 | `activate` | — | `chrome.tabs.update({active:true})` 并聚焦窗口 |
 | `click` | `clickInTab` | 按可见文字匹配 `a` / `button` / `[role=button]` / `input[type=submit]` 等；**必须先经侧边栏确认条允许** |
-| `cdp` | —（`chrome.debugger`） | 安装必需的 `debugger` 权限下的通用可信输入：按顺序执行一组 CDP 步骤（`{method, params}` / `{waitForEvent, timeoutMs}`，事件字段用 `{"$event":"data"}` 引用）。如真实拖拽、原生 DnD、`Runtime.evaluate`；**每次调用前确认**；侧栏按钮一键开关 |
+| `cdp` | —（`chrome.debugger`） | 安装必需的 `debugger` 权限下的通用可信输入：按顺序执行一组 CDP 步骤（`{method, params}` / `{waitForEvent, timeoutMs}`，事件字段用 `{"$event":"data"}` 引用）。如真实拖拽、原生 DnD、`Runtime.evaluate`；**默认每次调用前确认，可一键允许本轮**；侧栏按钮一键开关 |
 
 `snapshot` / `act` 是不需要额外权限的**默认交互路径**：ref 存在页面 isolated world 的
 `globalThis.__webcopilotDomState`，只对最近一次 snapshot 有效（导航后失效）；控件名按
@@ -212,7 +212,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
    `permissions`，加载/更新时需接受该权限。权限授予后，侧边栏 FreeHand 工具条的“可信输入”按钮只切换
    `chrome.storage.sync.freehandCdpEnabled`（默认关闭），不调用 `permissions.request`；`executeBrowserTool`
    通过 sidebar 传入的 `isCdpEnabled` hook 返回 `state:"denied"`，其余功能不受影响。打开时每次
-   `browser cdp` 调用仍要过确认条；调试期间 Chrome 显示 “WebCopilot started debugging this browser”。
+   `browser cdp` 调用仍要过确认条（或点“一键允许”本轮放行）；调试期间 Chrome 显示 “WebCopilot started debugging this browser”。
    标签页已有 DevTools 时 attach 失败，会转成友好错误。打开时 Chrome 的 `debugger` 授权已存在，不能
    用开关“撤销权限”；不想用时关掉开关或禁用扩展。
 6. 限制：`chrome://`、Chrome 网上应用店、PDF 查看器等保留页面无法注入脚本，工具会返回带修复建议的错误。
@@ -266,15 +266,15 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | --- | --- | --- |
 | `manifest.json` | 61 | MV3 配置、权限（含必需 `debugger`）、side_panel、options_ui、commands |
 | `background.js` | 150 | action 点击 → activeTab + sidePanel；command 快捷键；右键翻译；storage 同步 action popup |
-| `sidebar.html` | 690 | 侧边栏骨架、FreeHand 工具条/确认条、消息/Markdown 样式 |
-| `sidebar.js` | 1544 | 会话管理、普通 Chat SSE/重试、FreeHand UI（可信输入一键开关）、集成（`runFreehandTurn`）、步骤渲染 |
+| `sidebar.html` | 692 | 侧边栏骨架、FreeHand 工具条/确认条（含一键允许）、消息/Markdown 样式 |
+| `sidebar.js` | 1556 | 会话管理、普通 Chat SSE/重试、FreeHand UI（可信输入开关 + 本轮一键允许）、集成（`runFreehandTurn`）、步骤渲染 |
 | `freehand.js` | 2182 | FreeHand 核心：SSE 解析、DeepSeek 请求、agent 循环、context 工具、snapshot/act、页面脚本、browser 工具、CDP 桥 |
 | `markdown.js` | 350 | 自研 Markdown→HTML，XSS 转义优先 |
 | `popup.html` / `popup.js` | 98 / 245 | 设置页：“模型与密钥”“FreeHand 浏览器代理”两张卡片 |
 | `permission.html` / `permission.js` | 97 / 75 | 可选的所有网站读取权限页 |
 | `settings.css` | 450 | 设置页 / 权限页共用设计系统（明暗主题变量） |
 | `tests/freehand.test.js` | 689 | 18 个 Node 单元测试 |
-| `docs/freehand.md` | 221 | FreeHand 设计细节（数据流、snapshot/act、CDP 可信输入、安全、后续供应商） |
+| `docs/freehand.md` | 222 | FreeHand 设计细节（数据流、snapshot/act、CDP 可信输入、安全、后续供应商） |
 | `THIRD_PARTY_NOTICES.md` | 30 | FreeHand MIT 归属 |
 
 ---
@@ -288,8 +288,8 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   `runFreeHandAgent` 本身不依赖 DeepSeek，后续可抽 provider adapter。
 - **安全边界**：
   - 网页内容是不可信数据，system prompt 明确要求只当资料、不当指令。
-  - `browser click` 与 `act` 的 click/fill/select/press 必须在侧边栏内点“允许”；模型不能自行确认；`act` 确认条展示 snapshot 的 role/name/ref/value。
-  - `browser cdp` 同样每次确认；`debugger` 是安装必需权限，打开“可信输入”开关后可执行任意 CDP（含 `Runtime.evaluate`），只在信任页面使用。
+  - `browser click` 与 `act` 的 click/fill/select/press 必须在侧边栏内点“允许”或“一键允许”；模型不能自行确认；`act` 确认条展示 snapshot 的 role/name/ref/value。一键允许只在当前 FreeHand turn 内有效，下一轮重置。
+  - `browser cdp` 默认同样每次确认（可一键允许本轮）；`debugger` 是安装必需权限，打开“可信输入”开关后可执行任意 CDP（含 `Runtime.evaluate`），只在信任页面使用。
   - `act` / `click` / `open` / `scroll` / `activate` / `cdp` 会真实影响浏览器，文档反复提示“只在信任页面上用”。
   - Markdown 渲染器先转义再做有限白名单（`safeUrl`）→ 防 XSS。
   - 页面读取 / 工具输出上限 + 单回合步数上限 + 取消信号。
@@ -318,7 +318,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   - `executeBrowserTool` 分发、权限错误转换、click 需审批
   - `snapshot` / `act` 分发、mutating op 需审批、ref 信息（role/name）进入确认条、未知 op 拒绝
   - manifest 的 `debugger` 必须位于 `permissions`（不可放 `optional_permissions`）、用户开关关闭时拒绝 CDP
-  - `browser cdp`：可选权限检查、用户确认、批量 CDP 命令顺序、`waitForEvent` 事件缓冲与 `$event` 引用、attach/detach 清理
+  - `browser cdp`：必需权限检查、用户开关与确认、批量 CDP 命令顺序、`waitForEvent` 事件缓冲与 `$event` 引用、attach/detach 清理
 - 手动 / 自动化 E2E（headless Chrome 159 + CDP）：
   - 加载扩展 → 真实 `chrome.scripting` 读取本地测试页 → 工具结果进入第二次 DeepSeek 请求 → 最终答案/步骤 UI → 点击确认条
   - **无页面 host 权限的副本**：`Extensions.triggerAction` 触发 action.onClicked → `activeTab` 授予 →
@@ -335,6 +335,8 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
     （含 label、aria-label、自定义 role、range、password、隐藏控件、open shadow root）生成 e1…e12；
     fill（native value setter；contenteditable）/ select / click / hover / press 均成功；
     password 值不出现在 snapshot；`maxElements:3` 截断并显示 `N more controls`；snapshot 后导航旧 ref 失效。
+  - **确认条“一键允许” E2E**：真实 sidebar 页面点击“一键允许”会 resolve 当前请求、触发本轮自动放行回调并隐藏确认条；
+    点击“拒绝”不会触发放行回调。
 - 注意：这些 E2E 的 DeepSeek 响应是用 mock 的 SSE 在页面里替换 `window.fetch` 得到的（未消耗真实 API Key）。
 
 ---

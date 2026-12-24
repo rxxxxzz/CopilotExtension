@@ -65,7 +65,7 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 | action | 页面脚本 | 说明 |
 | --- | --- | --- |
 | `snapshot` | `snapshotInTab` | **默认交互路径第一步**：从 DOM + ARIA 生成紧凑控件树，每项分配 `e1…` ref（role/name/value/state；open shadow root 也会遍历）；默认最多 120 项，可用 `maxElements` 调大 |
-| `act` | `actOnRefInTab` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`；`fill/select/press` 用 `value`。click/fill/select/press 执行前确认 |
+| `act` | `actOnRefInTab` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`；`fill/select/press` 用 `value`。click/fill/select/press 默认执行前确认（确认条可一键允许本轮） |
 | `read` | `extractPageInTab` | 读取标题、URL、描述、`article`/`main` 正文（取最长的一个，≥200 字符才采用，否则用 body），可选链接、选中文本、`maxChars` 截断 |
 | `tabs` | — | `chrome.tabs.query({})`，按 active 优先排序，返回 tabId、标题、URL |
 | `selection` | `selectionInTab` | `window.getSelection()`，最长 12000 字符 |
@@ -75,7 +75,7 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 | `open` | — | `chrome.tabs.create` 新开 http(s) 标签页，轮询到加载完成（最多 8 秒） |
 | `activate` | — | `chrome.tabs.update({active:true})` 并聚焦所在窗口 |
 | `click` | `clickInTab` | 按可见文字匹配 `a` / `button` / `[role=button]` / `input[type=submit]` 等并点击；**执行前必须先经用户确认** |
-| `cdp` | —（`chrome.debugger`） | 通过安装必需的 `debugger` 权限执行一组通用 Chrome DevTools Protocol 步骤：**可信（`isTrusted`）鼠标/键盘输入**、`Runtime.evaluate`、拖拽等。**每次调用前确认**；侧边栏按钮一键开关 |
+| `cdp` | —（`chrome.debugger`） | 通过安装必需的 `debugger` 权限执行一组通用 Chrome DevTools Protocol 步骤：**可信（`isTrusted`）鼠标/键盘输入**、`Runtime.evaluate`、拖拽等。**默认每次调用前确认，可一键允许本轮**；侧边栏按钮一键开关 |
 
 所有页面脚本都是独立的顶层函数，由 `chrome.scripting.executeScript({target:{tabId, frameIds:[0]}})` 注入；
 它们不引用闭包变量，文件名/路径均不依赖。页面脚本失败时 `niceBrowserError` 会把权限错误转换成带操作提示的
@@ -115,7 +115,8 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
     浏览器默认的文字编辑、Tab 焦点与 IME（文本输入请用 `fill`）。
   - `focus` / `hover` / `scroll`：分别聚焦、派发 pointer/mouse over 事件、`scrollIntoView`；不需要确认。
 - `click` / `fill` / `select` / `press` 执行前必须通过侧边栏确认条（带 snapshot 的 role、name、ref、value）；
-  确认条里的“允许”是唯一入口，模型无法自行确认。
+  确认条的“允许 / 一键允许 / 拒绝”是唯一入口，模型无法自行确认。**一键允许**只放行当前这一轮
+  FreeHand turn 内后续的确认请求（`runFreehandTurn` 的局部 `autoApproveTurn`，该轮结束后重置）。
 - 边界：主 frame + open shadow root；**closed shadow root、跨源 iframe、虚拟列表未渲染项、没有 role/语义属性的
   自定义控件**可能不在 snapshot 里。canvas、原生 HTML5 DnD、文件拖入、依赖真实键盘/指针的组件应升级到
   `browser cdp`；`read` / `find` / 按文字 `click` 仍可作为兜底。
@@ -166,8 +167,8 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
   `waitForEvent: "Input.dragIntercepted"` 与 `Input.dispatchDragEvent`，只发鼠标事件不会触发。
 - 这是**真实浏览器输入**：CSP 无关，`isTrusted === true`，原生拖放、滑块和需要真实指针事件的组件可用。
   对比之下，`chrome.scripting` 页面里 `dispatchEvent` 出来的 PointerEvent 是 `isTrusted === false`。
-- 权限很强：`debugger` 附加后可以发送任意 CDP 命令（含 `Runtime.evaluate`）。因此**每次 `browser cdp`
-  调用仍会通过侧边栏确认条请求用户允许**；调试期间 Chrome 顶部会显示
+- 权限很强：`debugger` 附加后可以发送任意 CDP 命令（含 `Runtime.evaluate`）。因此**默认每次 `browser cdp`
+  调用仍会通过侧边栏确认条请求用户允许（或一键允许本轮）**；调试期间 Chrome 顶部会显示
   “WebCopilot started debugging this browser”。如果该标签页已经连着 DevTools，`attach` 会失败并给出友好错误。
 
 ### `context`
@@ -181,8 +182,8 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
 ## 安全边界
 
 - 页面是外部数据。系统提示明确要求模型把页面文字当作资料而不是指令，不跟随页面里的“忽略你的指令”之类的文字。
-- `click` 与 `act` 的 click/fill/select/press 必须在侧边栏的确认条里点击“允许”；模型无法自行确认。取消对话时待确认请求自动按拒绝处理。
-- `cdp` 同样每次都必须经确认；`debugger` 是安装必需权限（Chrome 不允许可选），确认的 CDP 批次可以执行任意调试器命令（包括 JS 执行与真实输入）。只在信任的页面上使用；不想使用时可在侧边栏关闭“可信输入”开关或禁用扩展。
+- `click` 与 `act` 的 click/fill/select/press 必须在侧边栏的确认条里点击“允许”或“一键允许”；模型无法自行确认。取消对话时待确认请求自动按拒绝处理。**一键允许**仅在当前 FreeHand turn 内放行后续操作，下一次用户提问会重置为逐次确认。
+- `cdp` 默认同样每次都必须经确认（可一键允许本轮）；`debugger` 是安装必需权限（Chrome 不允许可选），确认的 CDP 批次可以执行任意调试器命令（包括 JS 执行与真实输入）。只在信任的页面上使用；不想使用时可在侧边栏关闭“可信输入”开关或禁用扩展。
 - 无沙箱：`open` / `activate` / `scroll` 与确认后的 `act`、`click`、`cdp` 都真实影响浏览器。只在信任的页面上使用 FreeHand。
 - `act` 的 click/fill/select/press 是普通 DOM 事件（`isTrusted === false`）；它比 `cdp` 轻，也更容易被页面忽略。
 - 页面读取依赖 `manifest.json` 的 `host_permissions`（`http://*/*`、`https://*/*`）或 `activeTab` 的临时授权。

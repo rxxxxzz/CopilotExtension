@@ -56,7 +56,7 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 | action | 说明 |
 | --- | --- |
 | `snapshot` | 从 DOM + ARIA 生成紧凑控件树（role / name / value / 状态，遍历 open shadow root），每项带 `e1…` ref；默认最多 120 项（`maxElements` 1–300）。**默认交互路径，不需要 debugger** |
-| `act` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`，`fill/select/press` 用 `value`；click/fill/select/press 执行前在侧边栏确认。普通 DOM 事件（`isTrusted=false`） |
+| `act` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`，`fill/select/press` 用 `value`；click/fill/select/press 默认执行前在侧边栏确认（确认条可“一键允许”本轮全部操作）。普通 DOM 事件（`isTrusted=false`） |
 | `read` | 读取当前标签页（或 `tabId` 指定的标签页）的标题、URL、描述、可见正文；可选 `maxChars`（默认 12000，最大 30000）和 `includeLinks` |
 | `tabs` | 列出打开的标签页（tabId / 标题 / URL） |
 | `selection` | 读取当前选中的文本 |
@@ -66,9 +66,11 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 | `open` | 在新标签页打开 http(s) URL |
 | `activate` | 切换到指定 tabId |
 | `click` | 按可见文字点击链接/按钮等；执行前会在侧边栏内弹出确认条，必须由你点击“允许” |
-| `cdp` | 通过安装必需的 `debugger` 权限发送一组 Chrome DevTools Protocol 命令，获得真实（`isTrusted`）鼠标/键盘输入；如 `Input.dispatchMouseEvent` 拖拽、`Input.setInterceptDrags` + `Input.dispatchDragEvent` 原生拖放。每次调用前仍会弹出确认条；侧边栏“可信输入”按钮一键开关 |
+| `cdp` | 通过安装必需的 `debugger` 权限发送一组 Chrome DevTools Protocol 命令，获得真实（`isTrusted`）鼠标/键盘输入；如 `Input.dispatchMouseEvent` 拖拽、`Input.setInterceptDrags` + `Input.dispatchDragEvent` 原生拖放。默认每次调用前弹出确认条（可“一键允许”本轮全部操作）；侧边栏“可信输入”按钮一键开关 |
 
 上下文工具 `context` 有 `list` / `replace` / `drop` 三个动作，可让模型把冗长的页面正文压缩成自己的摘要。每轮工具调用后会追加一行 `[freehand] turn N · context … chars · tokens … · elapsed …s` 的用量提示。单个回合最多 24 步，侧边栏随时可以“取消对话”。
+
+确认条有 **允许 / 一键允许 / 拒绝** 三个选项：**一键允许** 会放行当前这一轮 FreeHand 后续的 click / act / cdp 操作，不再逐条弹确认条；下一次向 FreeHand 提问时恢复逐次确认。步骤记录仍会显示在消息下方。
 
 `snapshot` / `act` 是默认的语义交互方式：控件树精简、按 ref 操作、不依赖布局坐标，也不调用 `debugger`。它使用普通 DOM 事件（`isTrusted=false`）；原生 HTML5 DnD、Canvas、文件拖入、输入法（IME）不支持，应交给 `browser cdp`。closed shadow root 与跨源 iframe 不在 snapshot 内；没有 role/语义属性的自定义控件可能漏掉，可用 `read` / `find` / 按文字 `click` 兜底。细节见 [docs/freehand.md](docs/freehand.md)。
 
