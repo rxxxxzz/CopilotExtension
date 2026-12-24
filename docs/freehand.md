@@ -43,6 +43,10 @@ repairEditableMessages（保证 tool_calls ↔ tool 配对）→ 进入下一轮
 （`message.freehandSteps`）和 token 用量（`message.freehandUsage`）。下一次用户提问会重新从历史
 user/assistant 文本开始，不携带上一回合的工具结果，避免存储无限膨胀。
 
+每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（`tool_choice: 'auto'`）；harness 不规定
+观察/操作流程。系统提示明确要求模型不要在调用失败或没有新信息后原样重复同一次调用，而要改参数或换方法。
+harness 仍会强制执行 24 步上限、工具结果截断和用户确认。
+
 ## DeepSeek 细节
 
 - 端点是 `https://api.deepseek.com/v1/chat/completions`，`Authorization: Bearer <API Key>`。
@@ -203,7 +207,9 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
   选择“在所有网站上”。即使不授予这个可选权限，点击扩展图标打开的侧边栏仍能通过 activeTab 读取当前标签页。
   `chrome://`、Chrome 网上应用店等保留页面无法读取。
 - 读取的页面文字会随工具结果发送给 DeepSeek，用于生成回答。
-- 单个用户回合最多 24 个模型步骤（`MAX_STEPS`），工具结果最多 32000 字符（`MAX_TOOL_RESULT_CHARS`）。
+- 单个用户回合默认最多 24 个模型步骤（`MAX_STEPS`），可在设置页的 FreeHand 区域调整
+  “单个回合最大步数”（`chrome.storage.sync.freehandMaxSteps`，1–1000），工具结果最多 32000 字符
+  （`MAX_TOOL_RESULT_CHARS`）。
 
 ## 代码位置
 

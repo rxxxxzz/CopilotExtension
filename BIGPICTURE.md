@@ -133,7 +133,9 @@ POST https://api.deepseek.com/v1/chat/completions
 
 - 工具参数必须是 JSON 对象；解析失败会把错误作为 tool 结果交给模型自己纠正。
 - DeepSeek 思考模型要求把 `reasoning_content` 传回下一轮；assistant(tool_calls) 上始终带该字段（空串也可）。
-- 单个回合最多 `MAX_STEPS = 24` 步；工具输出最多 `MAX_TOOL_RESULT_CHARS = 32000` 字符。
+- 单个回合默认最多 `MAX_STEPS = 24` 步（设置页的“单个回合最大步数”写入
+  `chrome.storage.sync.freehandMaxSteps`，1–1000，侧边栏作为 `maxSteps` 传给 `runFreeHandAgent`）；
+  工具输出最多 `MAX_TOOL_RESULT_CHARS = 32000` 字符。
 - `AbortSignal` 全链路传递；“取消对话”会中止 fetch/流读取/确认条等待。
 - 中间 assistant(tool_calls)/tool 消息只存在于本次 `runFreeHandAgent` 调用内部；存储只保留最终文本、
   步骤摘要（`message.freehandSteps`）和用量（`message.freehandUsage`），避免对话存储无限膨胀。
@@ -230,6 +232,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | `apiModel` | `deepseek-chat` / `deepseek-flash` / `deepseek-reasoner` / `deepseek-v4-pro` |
 | `webSearchEnabled` | Anthropic 协议的服务端 web_search 开关 |
 | `freehandEnabled` | FreeHand 模式开关（侧边栏开关和设置页共用） |
+| `freehandMaxSteps` | 单个用户回合的模型步数上限（默认 24，设置页可调 1–1000） |
 
 `chrome.storage.local`（本机）：
 

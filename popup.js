@@ -10,12 +10,21 @@ document.addEventListener('DOMContentLoaded', () => {
   const webSearchCheckbox = document.getElementById('webSearchEnabled');
   const freehandCheckbox = document.getElementById('freehandEnabled');
   const freehandAutoApproveCheckbox = document.getElementById('freehandAutoApprove');
+  const freehandMaxStepsInput = document.getElementById('freehandMaxSteps');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
   const grantPagePermissionButton = document.getElementById('grantPagePermission');
   const openSiteAccessButton = document.getElementById('openSiteAccess');
 
   const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
+  const DEFAULT_FREEHAND_MAX_STEPS = 24;
+  const MAX_SETTABLE_FREEHAND_STEPS = 1000;
+
+  function normalizeFreehandMaxSteps(value) {
+    const steps = Number(value);
+    if (!Number.isInteger(steps)) return DEFAULT_FREEHAND_MAX_STEPS;
+    return Math.min(MAX_SETTABLE_FREEHAND_STEPS, Math.max(1, steps));
+  }
 
   // 各协议的默认模型
   const DEFAULT_MODELS = {
@@ -89,7 +98,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
     }
@@ -103,6 +112,9 @@ document.addEventListener('DOMContentLoaded', () => {
     webSearchCheckbox.checked = Boolean(result.webSearchEnabled);
     freehandCheckbox.checked = Boolean(result.freehandEnabled);
     if (freehandAutoApproveCheckbox) freehandAutoApproveCheckbox.checked = Boolean(result.freehandAutoApprove);
+    if (freehandMaxStepsInput) {
+      freehandMaxStepsInput.value = String(normalizeFreehandMaxSteps(result.freehandMaxSteps));
+    }
     applyProtocolUi(false);
   });
 
@@ -167,6 +179,11 @@ document.addEventListener('DOMContentLoaded', () => {
       showStatus('请输入 API Key', 'error');
       return;
     }
+    const maxStepsValue = freehandMaxStepsInput ? Number(freehandMaxStepsInput.value) : DEFAULT_FREEHAND_MAX_STEPS;
+    if (!Number.isInteger(maxStepsValue) || maxStepsValue < 1 || maxStepsValue > MAX_SETTABLE_FREEHAND_STEPS) {
+      showStatus('最大步数必须是 1–1000 的整数', 'error');
+      return;
+    }
 
     try {
       // 验证 API Key
@@ -181,7 +198,8 @@ document.addEventListener('DOMContentLoaded', () => {
           apiModel: apiModelSelect.value,
           webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked,
           freehandEnabled: freehandCheckbox.checked,
-          freehandAutoApprove: Boolean(freehandAutoApproveCheckbox && freehandAutoApproveCheckbox.checked)
+          freehandAutoApprove: Boolean(freehandAutoApproveCheckbox && freehandAutoApproveCheckbox.checked),
+          freehandMaxSteps: maxStepsValue
         }, () => {
           if (chrome.runtime.lastError) {
             reject(chrome.runtime.lastError);

@@ -68,7 +68,7 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 | `click` | 按可见文字点击链接/按钮等；执行前会在侧边栏内弹出确认条（开启 Auto-Approve 后自动允许） |
 | `cdp` | 通过安装必需的 `debugger` 权限发送一组 Chrome DevTools Protocol 命令，获得真实（`isTrusted`）鼠标/键盘输入；如 `Input.dispatchMouseEvent` 拖拽、`Input.setInterceptDrags` + `Input.dispatchDragEvent` 原生拖放。默认每次调用前弹出确认条（可“一键允许”本轮全部操作，也可开启 Auto-Approve）；侧边栏“可信输入”按钮一键开关 |
 
-上下文工具 `context` 有 `list` / `replace` / `drop` 三个动作，可让模型把冗长的页面正文压缩成自己的摘要。每轮工具调用后会追加一行 `[freehand] turn N · context … chars · tokens … · elapsed …s` 的用量提示。单个回合最多 24 步，侧边栏随时可以“取消对话”。
+上下文工具 `context` 有 `list` / `replace` / `drop` 三个动作，可让模型把冗长的页面正文压缩成自己的摘要。每轮工具调用后会追加一行 `[freehand] turn N · context … chars · tokens … · elapsed …s` 的用量提示。单个回合默认最多 24 步（可在设置页调整，范围 1–1000），侧边栏随时可以“取消对话”。
 
 确认条有 **允许 / 一键允许 / 拒绝** 三个选项：**一键允许** 会放行当前这一轮 FreeHand 后续的 click / act / cdp 操作，不再逐条弹确认条；下一次向 FreeHand 提问时恢复逐次确认。如果连每轮点一次也不想点，可开启侧边栏 FreeHand 工具条的 **“自动允许”** 开关（或设置页的 **Auto-Approve** 复选框）：它会持久保存到 `chrome.storage.sync.freehandAutoApprove`，开启期间自动允许所有需要确认的 click / act / cdp 操作，直到手动关闭；开启时也会立即放行当前正在等待确认的操作。该模式默认关闭，只应在信任当前页面和任务时使用。步骤记录仍会显示在消息下方。
 

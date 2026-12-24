@@ -11,19 +11,24 @@
     <header class="hero">
       <div class="hero-main">
         <img class="hero-logo" src="images/icon60.png" alt="" width="42" height="42">
-        <div>
+        <div class="hero-copy">
           <h1>WebCopilot</h1>
           <p class="hero-subtitle">DeepSeek 驱动的浏览器侧边栏助手</p>
         </div>
         <span id="configuredBadge" class="badge" style="display: none;">已连接</span>
       </div>
-      <div id="configuredTip" class="callout" style="display: none;">✓ 已配置 API Key，点击扩展图标即可直接打开侧边栏</div>
+      <div id="configuredTip" class="callout" style="display: none;">✓ API Key 已配置，点击扩展图标即可打开侧边栏</div>
     </header>
 
     <main>
       <section class="card">
         <div class="card-head">
-          <h2>模型与密钥</h2>
+          <div class="card-title">
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8m-3.3 0 3 3m-5.8 0 2 2"/></svg>
+            </span>
+            <h2>模型与密钥</h2>
+          </div>
           <span class="card-tag">DeepSeek</span>
         </div>
         <div class="field">
@@ -63,14 +68,19 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>FreeHand 浏览器代理</h2>
+          <div class="card-title">
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 3 7.5 17 2.4-6.1L20 11.5Z"/></svg>
+            </span>
+            <h2>FreeHand 浏览器代理</h2>
+          </div>
           <span class="card-tag accent">实验</span>
         </div>
         <label class="toggle-row" for="freehandEnabled">
           <input type="checkbox" id="freehandEnabled">
           <span class="toggle-copy">
             <span class="toggle-title">启用 FreeHand 模式</span>
-            <span class="toggle-desc">模型可读取当前网页、标签页与选中文本，并按需查找、滚动、打开或点击（需要时会先确认）。</span>
+            <span class="toggle-desc">模型可读取网页、标签页与选中文本，并按需查找、滚动、打开或点击（需要时先确认）。</span>
           </span>
         </label>
         <label class="toggle-row" for="freehandAutoApprove">
@@ -80,16 +90,22 @@
             <span class="toggle-desc">自动允许点击、填写和可信输入（CDP），不再逐次确认；仅在信任页面时开启，可在侧栏关闭。</span>
           </span>
         </label>
+        <div class="inline-field">
+          <div class="inline-field-copy">
+            <label for="freehandMaxSteps">单个回合最大步数</label>
+            <span class="hint" id="freehandMaxStepsHint">默认 24，范围 1–1000</span>
+          </div>
+          <input type="number" id="freehandMaxSteps" min="1" max="1000" step="1" value="24" inputmode="numeric" aria-describedby="freehandMaxStepsHint">
+        </div>
         <div class="permission-row">
           <div class="permission-copy">
-            <span class="toggle-title">读取任意标签页（可选）</span>
-            <span class="toggle-desc" id="pagePermissionText">可选：授权后可读取任意标签页；不授权也能读取当前标签页。</span>
-            <button type="button" id="openSiteAccess" class="link-button">在扩展管理页中调整网站访问权限</button>
+            <span class="toggle-title">读取任意标签页 <span class="optional-tag">可选</span></span>
+            <span class="toggle-desc" id="pagePermissionText">授权后可读取任意标签页；不授权也能读取当前标签页。</span>
+            <button type="button" id="openSiteAccess" class="link-button">管理网站访问权限</button>
           </div>
           <button type="button" id="grantPagePermission" class="btn ghost">授权所有网站</button>
         </div>
-        <p class="hint">可信输入（CDP）使用必需的 <span class="code-chip">debugger</span> 权限（安装时授予）；在侧边栏 FreeHand 工具条用“可信输入”按钮一键开关。</p>
-        <p class="hint">目前仅支持 DeepSeek Chat Completions 接口（使用上面所选的模型）。</p>
+        <p class="hint">FreeHand 仅使用 DeepSeek Chat Completions 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
       </section>
     </main>
 

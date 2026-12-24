@@ -47,6 +47,7 @@ let freehandEnabled = false;
 let freehandConfirmFinish = null;
 let freehandCdpEnabled = false;
 let freehandAutoApproveEnabled = false;
+let freehandMaxSteps = Number.isInteger(freeHandApi && freeHandApi.MAX_STEPS) ? freeHandApi.MAX_STEPS : 24;
 
 // ---- FreeHand UI ----
 
@@ -1046,6 +1047,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       model: apiSettings.apiModel || 'deepseek-chat',
       conversation: conversation,
       signal: signal,
+      maxSteps: freehandMaxSteps,
       executeBrowser: (args) => freeHandApi.executeBrowserTool(args, {
         approve: (request) => {
           if (autoApproveTurn || freehandAutoApproveEnabled) return Promise.resolve(true);
@@ -1450,6 +1452,12 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     // 设置页开启 Auto-Approve 时，也立即放行当前等待确认的操作。
     if (freehandAutoApproveEnabled && freehandConfirmFinish) freehandConfirmFinish(true);
   }
+  if (namespace === 'sync' && changes.freehandMaxSteps) {
+    const steps = Number(changes.freehandMaxSteps.newValue);
+    freehandMaxSteps = Number.isInteger(steps) && steps >= 1 && steps <= 1000
+      ? steps
+      : (freeHandApi && freeHandApi.MAX_STEPS) || 24;
+  }
 });
 
 // 添加样式
@@ -1575,9 +1583,13 @@ document.head.appendChild(style);
 
 // 初始化
 setFreehandUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove'], (result) => {
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
+  const savedMaxSteps = Number(result.freehandMaxSteps);
+  freehandMaxSteps = Number.isInteger(savedMaxSteps) && savedMaxSteps >= 1 && savedMaxSteps <= 1000
+    ? savedMaxSteps
+    : (freeHandApi && freeHandApi.MAX_STEPS) || 24;
   setFreehandUi();
   setFreehandCdpUi(freehandCdpEnabled);
   setFreehandAutoApproveUi(Boolean(result.freehandAutoApprove));

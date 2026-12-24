@@ -68,6 +68,12 @@ test('DeepSeek request carries auth, stream options and both tools', () => {
   assert.equal(request.body.tool_choice, 'auto');
 });
 
+test('system prompt leaves observation and decisions to the model and forbids unchanged repeats', () => {
+  const prompt = FreeHand.SYSTEM_PROMPT;
+  assert.match(prompt, /You decide what to observe and what to do next/);
+  assert.match(prompt, /Do not repeat the same call unchanged/);
+});
+
 test('context tool lists, replaces and drops messages; repair keeps tool-call pairing valid', () => {
   const editable = [
     { role: 'user', content: 'Task' },
@@ -226,6 +232,34 @@ test('runFreeHandAgent can use the context tool between tool turns', async () =>
   assert.equal(listing.messages[0].role, 'user');
   assert.equal(listing.messages[1].role, 'assistant');
   assert.deepEqual(listing.messages[1].tool_calls, ['context']);
+});
+
+test('runFreeHandAgent stops at the caller-supplied maxSteps', async () => {
+  const toolResponse = [
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_loop","type":"function","function":{"name":"browser","arguments":"{\\"action\\":\\"read\\"}"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join('');
+  let fetches = 0;
+  let browserCalls = 0;
+  const result = await FreeHand.runFreeHandAgent({
+    apiKey: 'sk-test',
+    conversation: [{ role: 'user', content: 'loop' }],
+    maxSteps: 2,
+    executeBrowser: async () => {
+      browserCalls += 1;
+      return { state: 'done', summary: 'read', output: 'ok' };
+    },
+    fetchImpl: async () => {
+      fetches += 1;
+      return new Response(toolResponse, { status: 200 });
+    }
+  });
+  assert.equal(fetches, 2);
+  assert.equal(browserCalls, 2);
+  assert.equal(result.turns, 2);
+  assert.equal(result.stoppedReason, 'max_steps');
+  assert.equal(result.finishReason, 'tool_calls');
 });
 
 test('runFreeHandAgent surfaces an HTTP error and respects an aborted signal', async () => {
@@ -450,7 +484,8 @@ test('browser tool schema exposes the cdp escape hatch', () => {
   assert.ok(step.properties.method);
   assert.ok(step.properties.waitForEvent);
   assert.match(FreeHand.SYSTEM_PROMPT, /setInterceptDrags/);
-  assert.match(FreeHand.SYSTEM_PROMPT, /snapshot → act/);
+  assert.match(FreeHand.SYSTEM_PROMPT, /`snapshot` returns refs/);
+  assert.match(FreeHand.SYSTEM_PROMPT, /`act` uses ordinary DOM events/);
 });
 
 test('executeBrowserTool snapshot returns the DOM/ARIA control snapshot from the page script', async () => {
