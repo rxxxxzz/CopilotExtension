@@ -54,9 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refreshPagePermission() {
     if (!pagePermissionText || !grantPagePermissionButton) return;
     const granted = await permissionsContains();
-    pagePermissionText.textContent = granted
-      ? '已授权：FreeHand 可以读取任意 http/https 标签页。'
-      : '可选：授予后 FreeHand 可读取任意标签页；不授予也能读取当前标签页（点击扩展图标时临时授权）。';
+    // 说明文字固定不变（两种状态都适用），只切换按钮；
+    // 避免异步权限检查完成后重新折行、改变 popup 尺寸。
     grantPagePermissionButton.textContent = granted ? '已授权' : '授权所有网站';
     grantPagePermissionButton.disabled = granted;
   }

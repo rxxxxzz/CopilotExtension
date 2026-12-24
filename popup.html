@@ -53,7 +53,7 @@
           </div>
         </div>
         <label class="toggle-row" for="webSearchEnabled">
-          <input type="checkbox" id="webSearchEnabled">
+          <input type="checkbox" id="webSearchEnabled" disabled>
           <span class="toggle-copy">
             <span class="toggle-title">联网搜索</span>
             <span class="toggle-desc">Anthropic 协议下使用 DeepSeek 服务端 web_search 工具；搜索与后续摘要额外计费。</span>
@@ -76,7 +76,7 @@
         <div class="permission-row">
           <div class="permission-copy">
             <span class="toggle-title">读取任意标签页（可选）</span>
-            <span class="toggle-desc" id="pagePermissionText">正在检查…</span>
+            <span class="toggle-desc" id="pagePermissionText">可选：授权后可读取任意标签页；不授权也能读取当前标签页。</span>
             <button type="button" id="openSiteAccess" class="link-button">在扩展管理页中调整网站访问权限</button>
           </div>
           <button type="button" id="grantPagePermission" class="btn ghost">授权所有网站</button>

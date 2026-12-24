@@ -46,8 +46,10 @@
 
     body {
       margin: 0;
+      /* 设置页也会作为 action popup 打开。Chrome 会按当前视口自动调整 popup
+         尺寸；如果这里写 max-width: 100vw，会把 popup 启动时的临时宽度反馈
+         进布局，导致宽度反复收缩。固定宽度，确保第一次测量就是最终尺寸。 */
       width: 720px;
-      max-width: 100vw;
       font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background: var(--bg);
       color: var(--text);
@@ -391,6 +393,13 @@
 
     .btn.ghost:hover {
       background: var(--accent-soft);
+    }
+
+    /* 按钮文字在“授权所有网站”/“已授权”之间切换时，宽度保持不变，
+       避免右侧权限说明随之重新折行、改变弹窗高度。 */
+    #grantPagePermission {
+      min-width: 96px;
+      text-align: center;
     }
 
     .btn.danger {
