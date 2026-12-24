@@ -436,3 +436,254 @@ test('executeBrowserTool asks for approval before clicking', async () => {
     globalThis.setTimeout = savedSetTimeout;
   }
 });
+
+test('browser tool schema exposes the cdp escape hatch', () => {
+  const fn = FreeHand.BROWSER_TOOL.function;
+  assert.ok(fn.parameters.properties.action.enum.includes('snapshot'));
+  assert.ok(fn.parameters.properties.action.enum.includes('act'));
+  assert.ok(fn.parameters.properties.action.enum.includes('cdp'));
+  assert.ok(fn.description.includes('cdp'));
+  assert.equal(FreeHand.BROWSER_TOOL.function.parameters.properties.op.enum.length, 7);
+  assert.ok(fn.parameters.properties.ref);
+  assert.ok(fn.parameters.properties.value);
+  const step = fn.parameters.properties.commands.items;
+  assert.ok(step.properties.method);
+  assert.ok(step.properties.waitForEvent);
+  assert.match(FreeHand.SYSTEM_PROMPT, /setInterceptDrags/);
+  assert.match(FreeHand.SYSTEM_PROMPT, /snapshot → act/);
+});
+
+test('executeBrowserTool snapshot returns the DOM/ARIA control snapshot from the page script', async () => {
+  const savedChrome = globalThis.chrome;
+  const calls = [];
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 7, title: 'Form', url: 'https://example.com/form' }] },
+    scripting: {
+      executeScript: async (options) => {
+        calls.push(options);
+        return [{
+          result: {
+            url: 'https://example.com/form',
+            title: 'Form',
+            count: 2,
+            total: 5,
+            generation: 1,
+            text: 'URL: https://example.com/form\nTitle: Form\n[e1] textbox "Email" value=""\n[e2] button "Save"'
+          }
+        }];
+      }
+    }
+  };
+  try {
+    const outcome = await FreeHand.executeBrowserTool({ action: 'snapshot', maxElements: 9999 }, {});
+    assert.equal(outcome.state, 'done');
+    assert.equal(outcome.summary, '2 个控件 / 5');
+    assert.match(outcome.output, /\[e2\] button "Save"/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].func, FreeHand.snapshotInTab);
+    assert.equal(calls[0].args[0].maxElements, 300);
+  } finally {
+    globalThis.chrome = savedChrome;
+  }
+});
+
+test('executeBrowserTool act requires approval for mutating ops and passes ref info to the confirm bar', async () => {
+  const savedChrome = globalThis.chrome;
+  const calls = [];
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [{ id: 7, title: 'Form', url: 'https://example.com/form' }],
+      get: async () => ({ id: 7, title: 'Form', url: 'https://example.com/form' })
+    },
+    scripting: {
+      executeScript: async (options) => {
+        calls.push(options);
+        if (options.func === FreeHand.refInfoInTab) {
+          return [{ result: { ok: true, ref: 'e12', role: 'textbox', name: 'Email', tag: 'input' } }];
+        }
+        if (options.func === FreeHand.actOnRefInTab) {
+          return [{
+            result: {
+              ok: true, ref: 'e12', op: 'fill', tag: 'input', label: 'Email',
+              value: 'a@b.com', url: 'https://example.com/form', title: 'Form'
+            }
+          }];
+        }
+        throw new Error('unexpected page function');
+      }
+    }
+  };
+  try {
+    let approval = null;
+    const outcome = await FreeHand.executeBrowserTool(
+      { action: 'act', ref: 'e12', op: 'fill', value: 'a@b.com' },
+      { approve: async (request) => { approval = request; return true; } }
+    );
+    assert.equal(outcome.state, 'done');
+    assert.equal(outcome.summary, 'fill e12');
+    assert.equal(JSON.parse(outcome.output).value, 'a@b.com');
+    assert.equal(approval.action, 'act');
+    assert.equal(approval.op, 'fill');
+    assert.equal(approval.ref, 'e12');
+    assert.equal(approval.role, 'textbox');
+    assert.equal(approval.name, 'Email');
+    assert.equal(approval.value, 'a@b.com');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].func, FreeHand.refInfoInTab);
+    assert.equal(calls[1].func, FreeHand.actOnRefInTab);
+    assert.deepEqual(calls[1].args[0], { ref: 'e12', op: 'fill', value: 'a@b.com' });
+
+    calls.length = 0;
+    let approved = false;
+    const denied = await FreeHand.executeBrowserTool(
+      { action: 'act', ref: 'e12', op: 'click' },
+      { approve: async () => { approved = true; return false; } }
+    );
+    assert.equal(approved, true);
+    assert.equal(denied.state, 'denied');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].func, FreeHand.refInfoInTab);
+
+    const invalid = await FreeHand.executeBrowserTool(
+      { action: 'act', ref: 'e12', op: 'nope' },
+      { approve: async () => true }
+    );
+    assert.equal(invalid.state, 'error');
+    assert.match(invalid.output, /不支持的 act op/);
+  } finally {
+    globalThis.chrome = savedChrome;
+  }
+});
+
+test('browser cdp sends trusted input in one approved batch, resolves event refs and detaches', async () => {
+  const savedChrome = globalThis.chrome;
+  const log = [];
+  const listeners = new Set();
+  const emit = (method, params) => {
+    for (const listener of [...listeners]) listener({ tabId: 7 }, method, params);
+  };
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [{ id: 7, title: 'Editor', url: 'https://example.com' }]
+    },
+    permissions: {
+      contains: async (spec) => {
+        assert.deepEqual(spec, { permissions: ['debugger'] });
+        return true;
+      }
+    },
+    debugger: {
+      attach: async (target, version) => { log.push(['attach', target, version]); },
+      detach: async (target) => { log.push(['detach', target]); },
+      sendCommand: async (target, method, params) => {
+        log.push(['send', method, params]);
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+          queueMicrotask(() => emit('Input.dragIntercepted', {
+            data: { dragId: 'd1', items: [{ mimeType: 'text/plain', data: 'x' }] }
+          }));
+        }
+        return { ok: true, method: method };
+      },
+      onEvent: {
+        addListener: (listener) => { listeners.add(listener); },
+        removeListener: (listener) => { listeners.delete(listener); }
+      }
+    }
+  };
+  try {
+    const commands = [
+      { method: 'Input.setInterceptDrags', params: { enabled: true } },
+      { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x: 10, y: 20, button: 'left', clickCount: 1 } },
+      { waitForEvent: 'Input.dragIntercepted', timeoutMs: 1000 },
+      { method: 'Input.dispatchDragEvent', params: { type: 'drop', x: 100, y: 200, data: { $event: 'data' } } },
+      { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x: 100, y: 200, button: 'left', clickCount: 1 } }
+    ];
+    let approval = null;
+    const outcome = await FreeHand.executeBrowserTool(
+      { action: 'cdp', commands },
+      { approve: async (request) => { approval = request; return true; } }
+    );
+
+    assert.equal(outcome.state, 'done');
+    assert.equal(outcome.summary, '5 步 CDP');
+    assert.equal(approval.action, 'cdp');
+    assert.deepEqual(approval.commands, [
+      'Input.setInterceptDrags',
+      'Input.dispatchMouseEvent',
+      'wait Input.dragIntercepted',
+      'Input.dispatchDragEvent',
+      'Input.dispatchMouseEvent'
+    ]);
+
+    const reported = JSON.parse(outcome.output);
+    assert.equal(reported.tabId, 7);
+    assert.equal(reported.results.length, 5);
+    assert.equal(reported.results[2].event, 'Input.dragIntercepted');
+    assert.equal(reported.results[2].params.data.dragId, 'd1');
+
+    const drop = log.find((entry) => entry[0] === 'send' && entry[1] === 'Input.dispatchDragEvent');
+    assert.deepEqual(drop[2].data, { dragId: 'd1', items: [{ mimeType: 'text/plain', data: 'x' }] });
+    assert.deepEqual(log[0], ['attach', { tabId: 7 }, '1.3']);
+    assert.deepEqual(log[log.length - 1], ['detach', { tabId: 7 }]);
+    assert.equal(listeners.size, 0);
+  } finally {
+    globalThis.chrome = savedChrome;
+  }
+});
+
+test('manifest requires debugger permission because Chrome does not allow it as optional', () => {
+  const manifest = require('../manifest.json');
+  assert.ok(manifest.permissions.includes('debugger'));
+  assert.ok(!Array.isArray(manifest.optional_permissions) || !manifest.optional_permissions.includes('debugger'));
+});
+
+test('browser cdp requires debugger permission and respects the user toggle and denial', async () => {
+  const savedChrome = globalThis.chrome;
+  let approvals = 0;
+  let attaches = 0;
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [{ id: 7, title: 'Editor', url: 'https://example.com' }]
+    },
+    permissions: { contains: async () => false },
+    debugger: {
+      attach: async () => { attaches += 1; }
+    }
+  };
+  try {
+    const missing = await FreeHand.executeBrowserTool(
+      { action: 'cdp', commands: [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 2 } }] },
+      { approve: async () => { approvals += 1; return true; } }
+    );
+    assert.equal(missing.state, 'denied');
+    assert.match(missing.summary, /缺少 debugger 权限/);
+    assert.match(missing.output, /debugger 权限/);
+    assert.equal(approvals, 0);
+    assert.equal(attaches, 0);
+
+    globalThis.chrome.permissions.contains = async () => true;
+    const disabledByToggle = await FreeHand.executeBrowserTool(
+      { action: 'cdp', commands: [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 2 } }] },
+      { approve: async () => { approvals += 1; return true; }, isCdpEnabled: () => false }
+    );
+    assert.equal(disabledByToggle.state, 'denied');
+    assert.match(disabledByToggle.summary, /可信输入已关闭/);
+    assert.match(disabledByToggle.output, /点击 “可信输入” 开启/);
+    assert.equal(approvals, 0);
+    assert.equal(attaches, 0);
+
+    const denied = await FreeHand.executeBrowserTool(
+      { action: 'cdp', commands: [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 2 } }] },
+      { approve: async () => false, isCdpEnabled: () => true }
+    );
+    assert.equal(denied.state, 'denied');
+    assert.match(denied.summary, /用户拒绝/);
+    assert.equal(attaches, 0);
+
+    const invalid = await FreeHand.executeBrowserTool({ action: 'cdp', commands: [] }, {});
+    assert.equal(invalid.state, 'error');
+    assert.match(invalid.output, /commands/);
+  } finally {
+    globalThis.chrome = savedChrome;
+  }
+});

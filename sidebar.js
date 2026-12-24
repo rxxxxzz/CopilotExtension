@@ -40,8 +40,10 @@ const freehandConfirm = document.getElementById('freehandConfirm');
 const freehandConfirmText = document.getElementById('freehandConfirmText');
 const freehandConfirmAllow = document.getElementById('freehandConfirmAllow');
 const freehandConfirmDeny = document.getElementById('freehandConfirmDeny');
+const freehandCdpButton = document.getElementById('freehandCdpButton');
 let freehandEnabled = false;
 let freehandConfirmFinish = null;
+let freehandCdpEnabled = false;
 
 // ---- FreeHand UI ----
 
@@ -60,6 +62,25 @@ function setFreehandUi() {
   userInput.placeholder = freehandEnabled
     ? '输入问题，FreeHand 会按需读取当前网页...'
     : '输入消息...';
+}
+
+function setFreehandCdpUi(enabled) {
+  if (!freehandCdpButton) return;
+  freehandCdpEnabled = Boolean(enabled);
+  freehandCdpButton.classList.toggle('active', freehandCdpEnabled);
+  freehandCdpButton.setAttribute('aria-pressed', freehandCdpEnabled ? 'true' : 'false');
+  freehandCdpButton.textContent = freehandCdpEnabled ? '可信输入 · 开' : '可信输入 · 关';
+  freehandCdpButton.title = freehandCdpEnabled
+    ? '已开启 CDP 可信输入（点击关闭）：FreeHand 可以发送真实鼠标键盘事件，每次仍会确认'
+    : '点击开启 CDP 可信输入：FreeHand 可以发送真实鼠标键盘事件，每次仍会确认';
+}
+
+if (freehandCdpButton) {
+  freehandCdpButton.addEventListener('click', () => {
+    const next = !freehandCdpEnabled;
+    setFreehandCdpUi(next);
+    chrome.storage.sync.set({ freehandCdpEnabled: next });
+  });
 }
 
 freehandToggleButton.addEventListener('click', () => {
@@ -84,8 +105,28 @@ function askFreehandConfirm(request, signal) {
     };
     freehandConfirmFinish = finish;
     const page = request.tabTitle ? `「${shortText(request.tabTitle, 40)}」` : '当前页面';
+    let actionText;
+    freehandConfirmText.title = '';
+    if (request.action === 'cdp') {
+      const commands = Array.isArray(request.commands) ? request.commands : [];
+      const preview = commands.length
+        ? shortText(commands.join(' → '), 120)
+        : 'CDP 命令';
+      actionText = `通过可信输入执行 ${commands.length ? `${commands.length} 步 CDP` : 'CDP 命令'}（${preview}）`;
+      freehandConfirmText.title = commands.join('\n');
+    } else if (request.action === 'act') {
+      const op = String(request.op || 'click');
+      const role = request.role ? ` ${shortText(request.role, 18)}` : '';
+      const name = request.name ? ` “${shortText(request.name, 50)}”` : '';
+      const value = request.value != null && request.value !== ''
+        ? ` = “${shortText(request.value, 60)}”`
+        : '';
+      actionText = `对页面元素${role}${name}（${shortText(request.ref, 18)}）执行 ${op}${value}`;
+    } else {
+      actionText = `点击 “${shortText(request.text, 60)}”`;
+    }
     freehandConfirmText.textContent =
-      `FreeHand 想在${page}中点击 “${shortText(request.text, 60)}”。允许这次点击吗？`;
+      `FreeHand 想在${page}中${actionText}。允许这次操作吗？`;
     freehandConfirm.hidden = false;
     freehandConfirmAllow.onclick = () => finish(true);
     freehandConfirmDeny.onclick = () => finish(false);
@@ -977,7 +1018,8 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       conversation: conversation,
       signal: signal,
       executeBrowser: (args) => freeHandApi.executeBrowserTool(args, {
-        approve: (request) => askFreehandConfirm(request, signal)
+        approve: (request) => askFreehandConfirm(request, signal),
+        isCdpEnabled: () => freehandCdpEnabled
       }),
       onText: (delta, allText) => {
         streamedText = allText;
@@ -1365,6 +1407,9 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     freehandEnabled = Boolean(changes.freehandEnabled.newValue);
     setFreehandUi();
   }
+  if (namespace === 'sync' && changes.freehandCdpEnabled) {
+    setFreehandCdpUi(Boolean(changes.freehandCdpEnabled.newValue));
+  }
 });
 
 // 添加样式
@@ -1490,8 +1535,10 @@ document.head.appendChild(style);
 
 // 初始化
 setFreehandUi();
-chrome.storage.sync.get(['freehandEnabled'], (result) => {
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
+  freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
   setFreehandUi();
+  setFreehandCdpUi(freehandCdpEnabled);
 });
 loadChats();

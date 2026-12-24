@@ -1,5 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
   const ORIGINS = ['http://*/*', 'https://*/*'];
+
   const grantButton = document.getElementById('grantPermissionButton');
   const manageButton = document.getElementById('manageExtensionsButton');
   const statusDiv = document.getElementById('permissionStatus');

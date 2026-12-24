@@ -64,6 +64,8 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 
 | action | 页面脚本 | 说明 |
 | --- | --- | --- |
+| `snapshot` | `snapshotInTab` | **默认交互路径第一步**：从 DOM + ARIA 生成紧凑控件树，每项分配 `e1…` ref（role/name/value/state；open shadow root 也会遍历）；默认最多 120 项，可用 `maxElements` 调大 |
+| `act` | `actOnRefInTab` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`；`fill/select/press` 用 `value`。click/fill/select/press 执行前确认 |
 | `read` | `extractPageInTab` | 读取标题、URL、描述、`article`/`main` 正文（取最长的一个，≥200 字符才采用，否则用 body），可选链接、选中文本、`maxChars` 截断 |
 | `tabs` | — | `chrome.tabs.query({})`，按 active 优先排序，返回 tabId、标题、URL |
 | `selection` | `selectionInTab` | `window.getSelection()`，最长 12000 字符 |
@@ -73,10 +75,100 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 | `open` | — | `chrome.tabs.create` 新开 http(s) 标签页，轮询到加载完成（最多 8 秒） |
 | `activate` | — | `chrome.tabs.update({active:true})` 并聚焦所在窗口 |
 | `click` | `clickInTab` | 按可见文字匹配 `a` / `button` / `[role=button]` / `input[type=submit]` 等并点击；**执行前必须先经用户确认** |
+| `cdp` | —（`chrome.debugger`） | 通过安装必需的 `debugger` 权限执行一组通用 Chrome DevTools Protocol 步骤：**可信（`isTrusted`）鼠标/键盘输入**、`Runtime.evaluate`、拖拽等。**每次调用前确认**；侧边栏按钮一键开关 |
 
 所有页面脚本都是独立的顶层函数，由 `chrome.scripting.executeScript({target:{tabId, frameIds:[0]}})` 注入；
 它们不引用闭包变量，文件名/路径均不依赖。页面脚本失败时 `niceBrowserError` 会把权限错误转换成带操作提示的
 中文说明。
+
+### `snapshot` / `act`：DOM + ARIA 语义模式（默认路径）
+
+这是不依赖 `debugger` 的主交互方式：先 `browser snapshot` 拿到控件和 ref，再 `browser act` 按 ref 操作。
+
+- `snapshot` 遍历主文档与 **open shadow root**，从 native interactive 元素与 `[role]`、`[contenteditable]`、
+  `[tabindex]`、`[onclick]` 中筛选控件；把 role 映射为 `button` / `checkbox` / `combobox` / `link` /
+  `textbox` / `searchbox` / `slider` / `spinbutton` / `tab` 等。
+- 名字按 `aria-labelledby → aria-label → labels → 控件自身 value/alt → 文本 → placeholder/title/name` 近似计算；
+  可见性过滤掉 `display:none`、`visibility:hidden`、零尺寸、`aria-hidden` 的控件；密码值显示为 `••••`。
+- 每行带 `value`、`placeholder`、`checked`、`expanded`、`pressed`、`selected`、`disabled`、`required`、
+  `readonly`、`href`，`<select>` 附带前 20 个选项。例：
+
+  ```text
+  URL: https://example.com/form
+  Title: Example
+  Snapshot #1 · 3 controls · refs valid until the next snapshot
+  [e1] textbox "Email" value="" placeholder="you@example.com"
+  [e2] button "Open menu"
+  [e3] combobox "Color" value="Red" options=["Red","Blue","Green"]
+  ```
+
+- ref 映射保存在页面 isolated world 的 `globalThis.__webcopilotDomState`，**仅对最近一次 snapshot 有效**；
+  新 snapshot 或导航后旧 ref 失效（`act` 返回“请重新 snapshot”）。`maxElements` 范围 1–300，默认 120，
+  超出会显示 `N more controls`。
+- `act` 的 op：
+  - `click`：scrollIntoView + focus + `el.click()`（普通 DOM click，`isTrusted === false`）。
+  - `fill`：input/textarea 用原生 value setter，再派发 input/change（兼容 React 受控组件）；
+    contenteditable 用 selection + `execCommand('insertText')`，失败则 textContent + input 事件；
+    select 可走 `select` op/同一匹配逻辑。`input[type=file]` 不支持。
+  - `select`：按 option 的 value、精确文本、包含文本匹配；没找到时列出候选。
+  - `press`：派发 keydown/keypress/keyup；文本框里 Enter 会尝试原生 `form.requestSubmit()`，但不会模拟
+    浏览器默认的文字编辑、Tab 焦点与 IME（文本输入请用 `fill`）。
+  - `focus` / `hover` / `scroll`：分别聚焦、派发 pointer/mouse over 事件、`scrollIntoView`；不需要确认。
+- `click` / `fill` / `select` / `press` 执行前必须通过侧边栏确认条（带 snapshot 的 role、name、ref、value）；
+  确认条里的“允许”是唯一入口，模型无法自行确认。
+- 边界：主 frame + open shadow root；**closed shadow root、跨源 iframe、虚拟列表未渲染项、没有 role/语义属性的
+  自定义控件**可能不在 snapshot 里。canvas、原生 HTML5 DnD、文件拖入、依赖真实键盘/指针的组件应升级到
+  `browser cdp`；`read` / `find` / 按文字 `click` 仍可作为兜底。
+
+### `cdp`：通用可信输入通道（Less is More）
+
+这是 FreeHand “一个通用环境原语”在 Chrome 扩展里的逃生通道：**不新增专用 drag tool**，让模型用
+`commands` 自己组合 CDP 步骤。**Chrome 不允许把 `debugger` 列为 `optional_permissions`**（加载时会报
+“Permission 'debugger' cannot be listed as optional. This permission will be omitted.”），所以
+`manifest.json` 把它放在 `permissions`，作为**安装/更新时必需的权限**。权限已授予后，侧边栏
+FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`chrome.storage.sync.freehandCdpEnabled`；
+默认关闭），不触发权限申请，也不会改变 Chrome 的 `debugger` 授权状态。开关关闭时 `executeBrowserTool`
+通过 sidebar 传入的 `isCdpEnabled` hook 返回 `state: "denied"`，不附加调试器。
+
+输入形状：
+
+```json
+{
+  "action": "cdp",
+  "tabId": 7,
+  "commands": [
+    { "method": "Input.setInterceptDrags", "params": { "enabled": true } },
+    { "method": "Input.dispatchMouseEvent", "params": { "type": "mousePressed", "x": 100, "y": 200, "button": "left", "clickCount": 1 } },
+    { "method": "Input.dispatchMouseEvent", "params": { "type": "mouseMoved", "x": 108, "y": 208, "button": "left", "buttons": 1 } },
+    { "method": "Input.dispatchMouseEvent", "params": { "type": "mouseMoved", "x": 116, "y": 216, "button": "left", "buttons": 1 } },
+    { "waitForEvent": "Input.dragIntercepted", "timeoutMs": 2000 },
+    { "method": "Input.dispatchDragEvent", "params": { "type": "dragEnter", "x": 400, "y": 300, "data": { "$event": "data" } } },
+    { "method": "Input.dispatchDragEvent", "params": { "type": "dragOver", "x": 400, "y": 300, "data": { "$event": "data" } } },
+    { "method": "Input.dispatchDragEvent", "params": { "type": "drop", "x": 400, "y": 300, "data": { "$event": "data" } } },
+    { "method": "Input.dispatchMouseEvent", "params": { "type": "mouseReleased", "x": 400, "y": 300, "button": "left", "clickCount": 1 } },
+    { "method": "Input.setInterceptDrags", "params": { "enabled": false } }
+  ]
+}
+```
+
+- `commands` 最多 64 步；`params` 默认 `{}`。
+- `{waitForEvent, timeoutMs}` 等待一个 CDP 事件（默认 2000ms，范围 100–10000ms）。事件监听在整批命令期间生效，
+  所以 `mousePressed` 之后立刻到达的 `dragIntercepted` 不会因为还没执行 `wait` 步骤而丢失。
+- 事件等待之后，`params` 里的唯一键对象 `{"$event": "data"}` 会替换为**最近一次等待事件**的对应字段
+  （支持 `data.items` 之类的点路径）；默认参数则原样发送。
+- 每次 `executeBrowserTool` 调用会临时 `chrome.debugger.attach({tabId}, "1.3")`，按顺序
+  `sendCommand`，最后在 `finally` 中 `detach`；返回
+  `{tabId, results:[{step, method, result}|{step, event, params}]}` 的 JSON 字符串。
+- 指针类拖拽（画布、滑杆、自定义 pointer 实现）用 `Input.dispatchMouseEvent` 的
+  `mousePressed → mouseMoved × N → mouseReleased` 即可，中间移动不能省。
+  HTML5 原生 DnD（`dragstart` / `drop`）需要 `Input.setInterceptDrags`、
+  `mousePressed` 后带 `button: "left", buttons: 1` 的 `mouseMoved`（真实 Chrome 中不移动不会开始拖拽）、
+  `waitForEvent: "Input.dragIntercepted"` 与 `Input.dispatchDragEvent`，只发鼠标事件不会触发。
+- 这是**真实浏览器输入**：CSP 无关，`isTrusted === true`，原生拖放、滑块和需要真实指针事件的组件可用。
+  对比之下，`chrome.scripting` 页面里 `dispatchEvent` 出来的 PointerEvent 是 `isTrusted === false`。
+- 权限很强：`debugger` 附加后可以发送任意 CDP 命令（含 `Runtime.evaluate`）。因此**每次 `browser cdp`
+  调用仍会通过侧边栏确认条请求用户允许**；调试期间 Chrome 顶部会显示
+  “WebCopilot started debugging this browser”。如果该标签页已经连着 DevTools，`attach` 会失败并给出友好错误。
 
 ### `context`
 
@@ -89,8 +181,10 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 ## 安全边界
 
 - 页面是外部数据。系统提示明确要求模型把页面文字当作资料而不是指令，不跟随页面里的“忽略你的指令”之类的文字。
-- `click` 必须在侧边栏的确认条里点击“允许”；模型无法自行确认。取消对话时待确认请求自动按拒绝处理。
-- 无沙箱：`open` / `activate` / `scroll` 与确认后的 `click` 都真实影响浏览器。只在信任的页面上使用 FreeHand。
+- `click` 与 `act` 的 click/fill/select/press 必须在侧边栏的确认条里点击“允许”；模型无法自行确认。取消对话时待确认请求自动按拒绝处理。
+- `cdp` 同样每次都必须经确认；`debugger` 是安装必需权限（Chrome 不允许可选），确认的 CDP 批次可以执行任意调试器命令（包括 JS 执行与真实输入）。只在信任的页面上使用；不想使用时可在侧边栏关闭“可信输入”开关或禁用扩展。
+- 无沙箱：`open` / `activate` / `scroll` 与确认后的 `act`、`click`、`cdp` 都真实影响浏览器。只在信任的页面上使用 FreeHand。
+- `act` 的 click/fill/select/press 是普通 DOM 事件（`isTrusted === false`）；它比 `cdp` 轻，也更容易被页面忽略。
 - 页面读取依赖 `manifest.json` 的 `host_permissions`（`http://*/*`、`https://*/*`）或 `activeTab` 的临时授权。
   background 不使用 `sidePanel.setPanelBehavior({openPanelOnActionClick:true})`（这样打开的侧边栏拿不到
   activeTab），而是在 `chrome.action.onClicked` 里同步调用 `chrome.sidePanel.open({tabId})`，因此每次点击
@@ -109,13 +203,13 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 | 文件 | 内容 |
 | --- | --- |
 | `freehand.js` | `SseParser`、流式累积、DeepSeek 请求构造、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑 |
-| `sidebar.js` | FreeHand 开关、权限按钮、确认条、`runFreehandTurn`（把 agent 事件映射到消息/步骤/状态）、步骤渲染 |
+| `sidebar.js` | FreeHand 开关、可信输入开关、确认条、`runFreehandTurn`（把 agent 事件映射到消息/步骤/状态）、步骤渲染 |
 | `background.js` | `action.onClicked` 同步打开侧边栏并授予 activeTab（`openPanelOnActionClick` 会丢失该授权） |
 | `sidebar.html` | FreeHand 工具条、确认条、步骤与 hover 样式 |
 | `popup.html` / `popup.js` | 设置页（“启用 FreeHand 浏览器代理”等，共用 `settings.css`） |
 | `permission.html` / `permission.js` | 网页读取授权页（普通标签页，按钮调用 `chrome.permissions.request`） |
-| `tests/freehand.test.js` | 12 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发 |
-| `manifest.json` | `host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
+| `tests/freehand.test.js` | 18 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用 |
+| `manifest.json` | `permissions`（含必需的 `debugger`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
 
 ## 后续接入其它模型
 

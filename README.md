@@ -7,7 +7,7 @@
 ## 功能特点
 
 - 🚀 快速访问：点击扩展图标即打开 Chrome 原生侧边栏，任何页面均可用（包括 Chrome 主页与 chrome:// 页面）
-- 🖐 FreeHand 浏览器代理（实验）：按开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的极简 agent harness 设计原生实现——模型自己决定何时调用浏览器工具读取当前网页、选中文本、标签页，并按需查找/滚动/打开/切换/点击；还可自行改写上下文
+- 🖐 FreeHand 浏览器代理（实验）：按开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的极简 agent harness 设计原生实现——默认用 **DOM + ARIA snapshot + ref** 读写页面（不调用 debugger），也可读取当前网页、选中文本、标签页，并按需查找/滚动/打开/切换/点击；集成 `chrome.debugger` 的通用 `cdp` 可信输入通道（真实鼠标/键盘事件、拖拽；`debugger` 是安装必需权限，侧边栏一键开关）；还可自行改写上下文
 - 🌐 可选 Anthropic 协议端点与联网搜索：基于 DeepSeek 官方 Anthropic 兼容端点（`api.deepseek.com/anthropic`），支持服务端 websearch 工具
 - 💬 多会话管理：支持创建和管理多个对话（渲染结果缓存 + 分批渲染，长对话切换流畅）
 - 📝 Markdown 渲染：支持表格（含列对齐）、嵌套列表、任务列表、引用、代码块等丰富格式
@@ -45,7 +45,7 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 侧边栏输入框上方的 **FreeHand** 按钮（或在设置页勾选“启用 FreeHand 浏览器代理”）可以打开该模式。开启后，模型（目前仅支持 DeepSeek）会在一个回合里循环调用工具，直到给出最终回答：
 
 1. 模型收到你的问题和 `browser`、`context` 两个工具。
-2. 它自己决定是否先读取当前网页（`browser read`）、查看标签页、读取选中文本等。
+2. 默认先用 `browser snapshot` 读取 DOM + ARIA 控件树（带 `e1…` ref），再用 `browser act` 按 ref 点击、填写、选择；也可读取当前网页（`browser read`）、查看标签页、读取选中文本等。
 3. 工具结果被追加回上下文；模型可以调用 `context` 查看、改写、删除本轮上下文（类似 FreeHand 可编辑的 transcript），然后继续。
 4. 模型不再调用工具时，它的文本回复就是最终回答。
 
@@ -55,6 +55,8 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 | action | 说明 |
 | --- | --- |
+| `snapshot` | 从 DOM + ARIA 生成紧凑控件树（role / name / value / 状态，遍历 open shadow root），每项带 `e1…` ref；默认最多 120 项（`maxElements` 1–300）。**默认交互路径，不需要 debugger** |
+| `act` | 用最近一次 snapshot 的 `ref` 操作：`op` = `click` / `fill` / `select` / `press` / `focus` / `hover` / `scroll`，`fill/select/press` 用 `value`；click/fill/select/press 执行前在侧边栏确认。普通 DOM 事件（`isTrusted=false`） |
 | `read` | 读取当前标签页（或 `tabId` 指定的标签页）的标题、URL、描述、可见正文；可选 `maxChars`（默认 12000，最大 30000）和 `includeLinks` |
 | `tabs` | 列出打开的标签页（tabId / 标题 / URL） |
 | `selection` | 读取当前选中的文本 |
@@ -64,13 +66,18 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 | `open` | 在新标签页打开 http(s) URL |
 | `activate` | 切换到指定 tabId |
 | `click` | 按可见文字点击链接/按钮等；执行前会在侧边栏内弹出确认条，必须由你点击“允许” |
+| `cdp` | 通过安装必需的 `debugger` 权限发送一组 Chrome DevTools Protocol 命令，获得真实（`isTrusted`）鼠标/键盘输入；如 `Input.dispatchMouseEvent` 拖拽、`Input.setInterceptDrags` + `Input.dispatchDragEvent` 原生拖放。每次调用前仍会弹出确认条；侧边栏“可信输入”按钮一键开关 |
 
 上下文工具 `context` 有 `list` / `replace` / `drop` 三个动作，可让模型把冗长的页面正文压缩成自己的摘要。每轮工具调用后会追加一行 `[freehand] turn N · context … chars · tokens … · elapsed …s` 的用量提示。单个回合最多 24 步，侧边栏随时可以“取消对话”。
+
+`snapshot` / `act` 是默认的语义交互方式：控件树精简、按 ref 操作、不依赖布局坐标，也不调用 `debugger`。它使用普通 DOM 事件（`isTrusted=false`）；原生 HTML5 DnD、Canvas、文件拖入、输入法（IME）不支持，应交给 `browser cdp`。closed shadow root 与跨源 iframe 不在 snapshot 内；没有 role/语义属性的自定义控件可能漏掉，可用 `read` / `find` / 按文字 `click` 兜底。细节见 [docs/freehand.md](docs/freehand.md)。
+
+`browser cdp` 是为 FreeHand “一个通用环境原语”思路准备的可信输入逃生通道：不新增专用 `drag` tool，而由模型组合 `commands`（`{method, params}`，也可 `{waitForEvent, timeoutMs}` 等待 CDP 事件并用 `{"$event":"data"}` 引用事件字段）。Chrome 不允许把 `debugger` 列为 `optional_permissions`，所以它改为 `permissions` 里的**安装必需权限**；扩展加载/更新时需在 Chrome 接受该权限。权限已存在后，侧边栏 FreeHand 工具条的 **“可信输入”** 按钮是纯本地**一键开关**（`chrome.storage.sync.freehandCdpEnabled`），不需要再申请权限。开启后发起调试时，Chrome 会显示 **“WebCopilot started debugging this browser”** 提示条。关闭时 `browser cdp` 会返回提示，其余 FreeHand 功能不受影响。命令示例与事件引用规则见 [docs/freehand.md](docs/freehand.md)。
 
 说明与边界：
 
 - 这是按 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的核心设计（一个循环、一个环境工具、模型自己管理上下文、每轮附带用量）在扩展里**原生实现**的浏览器版本，不需要额外安装 Python 运行时，也不是与本地 `freehand` CLI 的进程间连接。
-- 与上游一样，这里没有沙箱：`browser click` 会在你确认后真的点击网页，`open` 会真的打开标签页。请只在你信任的页面上使用。
+- 与上游一样，这里没有沙箱：`browser click`、`act` 的 click/fill/select/press 会在你确认后真的改变网页，`open` 会真的打开标签页；启用可信输入后，`browser cdp` 经你确认可以用真实输入事件操作页面（权限很强，也可执行 `Runtime.evaluate`）。请只在你信任的页面上使用。
 - 网页文字属于不可信内容；系统提示要求模型把页面文字当作资料而不是指令。读取的页面内容会随请求发送给 DeepSeek（见“隐私说明”）。
 - 模型接口目前**只支持 DeepSeek**：FreeHand 模式固定使用 OpenAI 兼容的 `https://api.deepseek.com/v1/chat/completions`（function calling + 流式工具调用），与设置里的“API 协议”选择无关；暂不支持 Anthropic 兼容端点的 FreeHand 模式。
 
@@ -94,18 +101,19 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 - 基于 Chrome 原生 Side Panel（`chrome.sidePanel`），任意页面可用，无需向网页注入内容脚本
 - 自研轻量 Markdown 渲染器（无第三方依赖，XSS 转义优先）：标题、表格、嵌套列表、任务列表、引用、代码块、粗体/斜体/删除线、链接/图片/裸 URL 自动链接
 - 流式响应处理（未闭合代码块即时渲染）
-- FreeHand 浏览器代理：DeepSeek 流式 function calling（累积 `tool_calls`、回传 `reasoning_content`）、浏览器工具、模型可编辑上下文、`tool_calls`/`tool` 消息配对修复
+- FreeHand 浏览器代理：DeepSeek 流式 function calling（累积 `tool_calls`、回传 `reasoning_content`）、DOM + ARIA snapshot + ref 操作、通用 CDP 可信输入、模型可编辑上下文、`tool_calls`/`tool` 消息配对修复
 - 自动存储管理
 - 跨标签页状态同步
 - 内存使用优化
-- 权限范围：只访问 DeepSeek API 与当前网页（`host_permissions` 声明 https API 与 http/https 页面，仅通过 `chrome.scripting` 读取，不注入常驻内容脚本）
+- 权限范围：访问 DeepSeek API 与当前网页（`host_permissions` 声明 https API 与 http/https 页面，通过 `chrome.scripting` 读取，不注入常驻内容脚本）；`debugger` 是安装必需的权限（Chrome 不支持把它作为可选权限），实际 CDP 调用由侧边栏“可信输入”开关控制
 
 ## 隐私说明
 
 - 所有对话数据仅保存在本地浏览器中
 - API Key 使用 Chrome 同步存储，确保安全
 - 不收集任何用户数据
-- 开启 FreeHand 并调用 `browser read` / `find` 等动作时，当前网页的标题、URL、可见正文（以及可选的链接、选中文本）会作为工具结果随请求发送给 DeepSeek API，用于生成回答
+- 开启 FreeHand 并调用 `browser read` / `find` / `snapshot` 等动作时，当前网页的标题、URL、可见正文、控件名与值（snapshot，密码值已打码；以及可选的链接、选中文本）会作为工具结果随请求发送给 DeepSeek API，用于生成回答
+- 启用可信输入（`browser cdp`）不会额外上传页面数据；它让模型在本地 Chrome 中发送调试器命令（CDP），命令参数与结果会作为工具消息发送给 DeepSeek API，作用与普通工具结果相同
 
 ## 开发说明
 
@@ -116,15 +124,15 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 ├── background.js      # 后台服务脚本（侧边栏开关、右键菜单、快捷键）
 ├── popup.html         # 设置页（首次配置 / 右键"选项"进入）
 ├── popup.js           # 设置页逻辑
-├── permission.html    # 网页读取授权页（普通标签页里申请权限）
-├── permission.js      # 授权页逻辑
+├── permission.html    # 可选的所有网站读取权限页
+├── permission.js      # 可选网页读取权限的申请与状态
 ├── settings.css       # 设置页/授权页共用样式
 ├── sidebar.html       # 侧边栏界面（Chrome 原生 Side Panel）
 ├── sidebar.js         # 侧边栏逻辑（含 FreeHand 模式 UI）
 ├── freehand.js        # FreeHand 浏览器代理核心：DeepSeek 流式工具调用循环、browser/context 工具
 ├── markdown.js        # Markdown 解析器
 ├── tests/
-│   └── freehand.test.js  # FreeHand 核心逻辑的 Node 单元测试
+│   └── freehand.test.js  # FreeHand 核心逻辑的 Node 单元测试（18 个）
 ├── THIRD_PARTY_NOTICES.md
 └── images/           # 图标资源
     ├── icon30.png
@@ -143,7 +151,7 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 ### 测试
 
-FreeHand 的核心逻辑（SSE 解析、工具调用循环、上下文改写、页面抽取、浏览器工具分发）有 Node 单元测试（需要 Node 18+，用到全局 `Response`）：
+FreeHand 的核心逻辑（SSE 解析、工具调用循环、上下文改写、页面抽取、snapshot/act、浏览器工具分发、CDP 可信输入命令/事件引用）有 Node 单元测试（需要 Node 18+，用到全局 `Response`）：
 
 ```bash
 node --test tests/freehand.test.js
@@ -160,4 +168,4 @@ node --test tests/freehand.test.js
 
 ## 许可证
 
-MIT License 
+MIT License

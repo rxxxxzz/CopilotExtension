@@ -19,6 +19,8 @@
   const MAX_TOOL_RESULT_CHARS = 32000;
   const DEFAULT_PAGE_CHARS = 12000;
   const MAX_PAGE_CHARS = 30000;
+  const MAX_CDP_STEPS = 64;
+  const CDP_VERSION = '1.3';
   // 用户授权后，扩展才能通过 chrome.scripting 读取任意 http(s) 标签页
   const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 
@@ -27,7 +29,11 @@
     '',
     'Tools: browser, context.',
     '',
-    '`browser` runs one action in the user\'s real browser: read (current page title, URL and visible text; optional maxChars/includeLinks), tabs (open tabs), selection (selected text), find (search page text), links (page links), scroll, open (open a URL in a new tab), activate (switch tab), click (click an element whose text you pass; the user must confirm). Read the page instead of guessing, cite the URL and title you saw, and tell the user before doing anything that changes a page or opens a tab. Tool output containing an `error` field failed; read the message and adapt.',
+    '`browser` runs one action in the user\'s real browser: snapshot (compact DOM/ARIA control tree with refs such as [e12] button "Save"), act (operate on a snapshot ref: click | fill | select | press | focus | hover | scroll; fill/select/press take `value`), read (current page title, URL and visible text; optional maxChars/includeLinks), tabs (open tabs), selection (selected text), find (search page text), links (page links), scroll, open (open a URL in a new tab), activate (switch tab), click (click an element whose text you pass; the user must confirm). Read the page instead of guessing, cite the URL and title you saw, and tell the user before doing anything that changes a page or opens a tab. Tool output containing an `error` field failed; read the message and adapt.',
+    '',
+    'Use snapshot → act as the default way to interact with pages. Refs are only valid for the latest snapshot (and are lost after navigation); snapshot again when the page changes. act uses ordinary DOM events, not trusted input: if a control ignores it, or you need native drag/drop, file drops or canvas input, use cdp when available. Mutating act calls (click/fill/select/press) are confirmed by the user.',
+    '',
+    '`browser` action `cdp` is the trusted-input escape hatch. It sends an ordered `commands` list of Chrome DevTools Protocol steps to a tab through the debugger permission; the user confirms each call. A step is {method, params} or {waitForEvent, timeoutMs}. After a wait, later params can insert the most recent event params with {"$event": "data"} or a dotted path such as {"$event": "data.items"}. Use it for real mouse/keyboard input that synthetic page events cannot produce: Input.dispatchMouseEvent press → moves (button left, buttons 1) → release, or HTML5 drags via Input.setInterceptDrags, mousePressed, button-held mouseMoved, waitForEvent Input.dragIntercepted, then Input.dispatchDragEvent. If the result says 可信输入 is off, ask the user to click the 可信输入 button in the side panel. If it says the debugger permission is missing, ask the user to reload and enable the extension. Prefer the normal browser actions when they suffice.',
     '',
     'Your editable context is the message list of this turn. Call `context` with action list to see every message (with its index, size and preview), action replace to overwrite one message\'s content with your own summary, or action drop to remove messages you no longer need. Good context management should reduce overhead and remove irrelevant information so you can stay more focused and do better work. The first message (the user\'s request) cannot be dropped. After each turn the framework appends one line with the turn number, current context size, tokens used so far and elapsed time.',
     '',
@@ -40,18 +46,35 @@
     type: 'function',
     function: {
       name: 'browser',
-      description: 'Run one action in the user\'s Chrome browser and return its result as text. Actions: read (read a tab\'s title, URL and visible page text; optional maxChars and includeLinks; reads the active tab unless tabId is given), tabs (list open tabs), selection (currently selected text), find (search a tab\'s visible text), links (list links on a tab), scroll (scroll a tab), open (open an http(s) URL in a new tab), activate (make an existing tab active), click (click a visible link/button whose text matches; the user is asked to approve). If the result contains an `error` field, the action failed.',
+      description: 'Run one action in the user\'s Chrome browser and return its result as text. Actions: snapshot (compact DOM/ARIA control tree with refs like [e12] button "Save"; optional maxElements), act (operate on a ref from the latest snapshot; op click/fill/select/press/focus/hover/scroll, value for fill/select/press), read (read a tab\'s title, URL and visible page text; optional maxChars and includeLinks; reads the active tab unless tabId is given), tabs (list open tabs), selection (currently selected text), find (search a tab\'s visible text), links (list links on a tab), scroll (scroll a tab), open (open an http(s) URL in a new tab), activate (make an existing tab active), click (click a visible link/button whose text matches; the user is asked to approve), cdp (send an ordered list of Chrome DevTools Protocol steps through the debugger permission for trusted mouse/keyboard input; the user is asked to approve). If the result contains an `error` field, the action failed.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['read', 'tabs', 'selection', 'find', 'links', 'scroll', 'open', 'activate', 'click'],
+            enum: ['snapshot', 'act', 'read', 'tabs', 'selection', 'find', 'links', 'scroll', 'open', 'activate', 'click', 'cdp'],
             description: 'Which browser action to run.'
           },
           tabId: {
             type: 'integer',
-            description: 'Tab id for read/selection/find/links/scroll/click/activate. Defaults to the active tab.'
+            description: 'Tab id for snapshot/act/read/selection/find/links/scroll/click/activate/cdp. Defaults to the active tab.'
+          },
+          maxElements: {
+            type: 'integer',
+            description: 'snapshot: maximum number of controls to return (1-300, default 120).'
+          },
+          ref: {
+            type: 'string',
+            description: 'act: element ref from the latest snapshot, e.g. "e12".'
+          },
+          op: {
+            type: 'string',
+            enum: ['click', 'fill', 'select', 'press', 'focus', 'hover', 'scroll'],
+            description: 'act: operation (default click).'
+          },
+          value: {
+            type: 'string',
+            description: 'act fill/select/press: text to fill, option to select (value or visible label), or key name such as Enter, Escape, ArrowDown. Use "" to clear a field.'
           },
           maxChars: {
             type: 'integer',
@@ -89,6 +112,31 @@
           pages: {
             type: 'number',
             description: 'scroll: number of viewport heights to move (default 0.9).'
+          },
+          commands: {
+            type: 'array',
+            description: 'cdp: ordered steps. A call step is {method, params}. A wait step is {waitForEvent, timeoutMs} (timeout default 2000ms, max 10000ms). Params may contain {"$event": "data"} or a dotted path to the most recent waited event params. Max 64 steps.',
+            items: {
+              type: 'object',
+              properties: {
+                method: {
+                  type: 'string',
+                  description: 'CDP method, e.g. "Input.dispatchMouseEvent".'
+                },
+                params: {
+                  type: 'object',
+                  description: 'Parameters for method (default {}).'
+                },
+                waitForEvent: {
+                  type: 'string',
+                  description: 'CDP event to wait for, e.g. "Input.dragIntercepted".'
+                },
+                timeoutMs: {
+                  type: 'integer',
+                  description: 'waitForEvent timeout in milliseconds.'
+                }
+              }
+            }
           }
         },
         required: ['action'],
@@ -520,6 +568,8 @@
     }
     const action = String(input.action || '');
     const labels = {
+      snapshot: '读取页面控件快照',
+      act: '操作页面控件',
       read: input.tabId == null ? '读取当前网页' : '读取标签页',
       tabs: '查看标签页',
       selection: '读取选中文本',
@@ -528,13 +578,29 @@
       scroll: '滚动页面',
       open: '打开新标签页',
       activate: '切换标签页',
-      click: '点击页面元素'
+      click: '点击页面元素',
+      cdp: 'CDP 可信输入'
     };
     let detail = '';
+    if (action === 'act') {
+      detail = `${String(input.op || 'click')} ${short(input.ref || '?', 18)}` +
+        (input.value != null && input.value !== '' ? ` “${short(input.value, 30)}”` : '');
+    }
     if (action === 'find') detail = `“${short(input.query, 30)}”`;
     if (action === 'open') detail = short(input.url, 70);
     if (action === 'click') detail = `“${short(input.text, 30)}”`;
     if (action === 'scroll') detail = String(input.direction || 'down');
+    if (action === 'cdp' && Array.isArray(input.commands)) {
+      const names = input.commands.map((step) => {
+        if (!step || typeof step !== 'object') return '';
+        if (step.method) return String(step.method);
+        if (step.waitForEvent) return `wait ${step.waitForEvent}`;
+        return '';
+      }).filter(Boolean);
+      if (names.length) {
+        detail = short(names[0], 46) + (names.length > 1 ? ` +${names.length - 1}` : '');
+      }
+    }
     return { tool: 'browser', action: action, label: labels[action] || `浏览器 · ${action || '未知动作'}`, detail: detail };
   }
 
@@ -1021,6 +1087,501 @@
     return { ok: true, clicked: info, matched: matches.length };
   }
 
+  function snapshotInTab(params) {
+    const opts = params || {};
+    const maxElements = Math.min(300, Math.max(1, Number(opts.maxElements) || 120));
+    const normalize = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    const clip = (value, max) => {
+      const text = normalize(value);
+      return text.length > max ? text.slice(0, max - 1) + '…' : text;
+    };
+    const state = globalThis.__webcopilotDomState ||
+      (globalThis.__webcopilotDomState = { refs: new Map(), generation: 0 });
+    if (!state.refs || typeof state.refs.clear !== 'function') state.refs = new Map();
+    if (!state.info || typeof state.info.clear !== 'function') state.info = new Map();
+    state.refs.clear();
+    state.info.clear();
+    state.generation = (state.generation || 0) + 1;
+
+    const controlRoles = new Set([
+      'button', 'checkbox', 'combobox', 'file', 'link', 'listbox', 'menuitem',
+      'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'searchbox', 'slider',
+      'spinbutton', 'switch', 'tab', 'textbox', 'treeitem'
+    ]);
+    const tagOf = (el) => String(el.tagName || '').toLowerCase();
+    const typeOf = (el) => String(el.getAttribute('type') || el.type || 'text').toLowerCase();
+
+    function nativeRole(el) {
+      const tag = tagOf(el);
+      if (tag === 'a') return el.hasAttribute('href') ? 'link' : '';
+      if (tag === 'button') return 'button';
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
+      if (tag === 'summary') return 'button';
+      if (tag === 'input') {
+        const type = typeOf(el);
+        if (type === 'hidden') return '';
+        if (type === 'checkbox') return 'checkbox';
+        if (type === 'radio') return 'radio';
+        if (type === 'range') return 'slider';
+        if (type === 'number') return 'spinbutton';
+        if (type === 'search') return 'searchbox';
+        if (type === 'file') return 'file';
+        if (['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+        return 'textbox';
+      }
+      if (el.isContentEditable) return 'textbox';
+      return '';
+    }
+
+    function roleOf(el) {
+      const raw = el.getAttribute ? el.getAttribute('role') : '';
+      const explicit = String(raw || '').trim().split(/\s+/)[0].toLowerCase();
+      if (explicit && explicit !== 'none' && explicit !== 'presentation') return explicit;
+      return nativeRole(el);
+    }
+
+    function isVisible(el) {
+      if (el.hidden) return false;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+      try {
+        if (el.closest && el.closest('[aria-hidden="true"]')) return false;
+      } catch (error) { /* ignore */ }
+      try {
+        const rect = el.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+        const style = window.getComputedStyle(el);
+        if (!style || style.display === 'none' || style.visibility === 'hidden' ||
+            style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
+      } catch (error) {
+        return false;
+      }
+      return true;
+    }
+
+    function textOf(el) {
+      try {
+        return normalize(el.innerText || el.textContent || '');
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function nameOf(el, role) {
+      const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        const rootNode = el.getRootNode && el.getRootNode();
+        const lookupById = (id) => {
+          if (rootNode && typeof rootNode.getElementById === 'function') return rootNode.getElementById(id);
+          return document.getElementById(id);
+        };
+        const parts = labelledBy.split(/\s+/)
+          .map((id) => lookupById(id))
+          .filter(Boolean)
+          .map((node) => textOf(node))
+          .filter(Boolean);
+        if (parts.length) return clip(parts.join(' '), 120);
+      }
+      const ariaLabel = el.getAttribute && el.getAttribute('aria-label');
+      if (ariaLabel && normalize(ariaLabel)) return clip(ariaLabel, 120);
+      try {
+        if (el.labels && el.labels.length) {
+          const labels = Array.from(el.labels).map((node) => textOf(node)).filter(Boolean).join(' ');
+          if (labels) return clip(labels, 120);
+        }
+      } catch (error) { /* ignore */ }
+      const tag = tagOf(el);
+      const type = typeOf(el);
+      if (tag === 'input') {
+        if (['submit', 'button', 'reset'].includes(type) && el.value) return clip(el.value, 120);
+        if (type === 'image' && el.alt) return clip(el.alt, 120);
+      }
+      if (['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'treeitem']
+        .includes(role) || tag === 'button' || tag === 'summary' || tag === 'a') {
+        const text = textOf(el);
+        if (text) return clip(text, 120);
+      }
+      if (el.isContentEditable) {
+        const text = textOf(el);
+        if (text) return clip(text, 120);
+      }
+      if (el.placeholder) return clip(el.placeholder, 100);
+      if (el.title) return clip(el.title, 100);
+      if (el.getAttribute && el.getAttribute('aria-placeholder')) {
+        return clip(el.getAttribute('aria-placeholder'), 100);
+      }
+      if (el.name) return clip(el.name, 80);
+      return '';
+    }
+
+    function valueOf(el, role) {
+      const tag = tagOf(el);
+      const type = typeOf(el);
+      if (tag === 'select') {
+        const selected = Array.from(el.selectedOptions || [])
+          .map((option) => normalize(option.label || option.textContent || option.value))
+          .filter(Boolean);
+        if (selected.length) return clip(selected.join(', '), 120);
+        const current = el.options && el.options[el.selectedIndex];
+        return current ? normalize(current.label || current.textContent || current.value) : '';
+      }
+      if (tag === 'input' || tag === 'textarea') {
+        if (type === 'password') return '';
+        return clip(el.value == null ? '' : el.value, 120);
+      }
+      if (el.isContentEditable) return clip(textOf(el), 120);
+      if (['slider', 'spinbutton', 'progressbar'].includes(role)) {
+        const now = el.getAttribute && el.getAttribute('aria-valuenow');
+        if (now != null) return now;
+      }
+      return '';
+    }
+
+    function lineFor(el, role) {
+      let line = role;
+      const name = nameOf(el, role);
+      if (name) line += ` ${JSON.stringify(name)}`;
+      const tag = tagOf(el);
+      const type = typeOf(el);
+      let textField = false;
+      if (tag === 'textarea') textField = true;
+      else if (tag === 'input') {
+        textField = !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden']
+          .includes(type);
+      } else if (el.isContentEditable) {
+        textField = true;
+      }
+      if (textField) {
+        if (type === 'password') line += ' value="••••"';
+        else line += ` value=${JSON.stringify(valueOf(el, role))}`;
+        if (el.placeholder) line += ` placeholder=${JSON.stringify(clip(el.placeholder, 80))}`;
+      }
+      if (tag === 'select') {
+        const value = valueOf(el, role);
+        if (value) line += ` value=${JSON.stringify(value)}`;
+        const options = Array.from(el.options || []);
+        if (options.length) {
+          const labels = options.slice(0, 20)
+            .map((option) => clip(option.label || option.textContent || option.value, 60));
+          line += ` options=${JSON.stringify(labels)}`;
+          if (options.length > 20) line += ` (+${options.length - 20} more)`;
+        }
+      }
+      if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+        line += ` checked=${Boolean(el.checked)}`;
+      } else if (['checkbox', 'radio', 'switch'].includes(role) && el.hasAttribute('aria-checked')) {
+        line += ` checked=${el.getAttribute('aria-checked')}`;
+      }
+      if (['slider', 'spinbutton', 'progressbar'].includes(role) && !textField) {
+        const value = valueOf(el, role);
+        if (value) line += ` value=${JSON.stringify(value)}`;
+      }
+      if (el.hasAttribute('aria-expanded')) line += ` expanded=${el.getAttribute('aria-expanded')}`;
+      if (el.hasAttribute('aria-pressed')) line += ` pressed=${el.getAttribute('aria-pressed')}`;
+      if (el.hasAttribute('aria-selected')) line += ` selected=${el.getAttribute('aria-selected')}`;
+      if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
+      if (el.required === true || el.getAttribute('aria-required') === 'true') line += ' required';
+      if (el.readOnly === true || el.getAttribute('aria-readonly') === 'true') line += ' readonly';
+      if (role === 'link' && el.href) line += ` href=${JSON.stringify(clip(el.href, 120))}`;
+      return line;
+    }
+
+    const selector = 'a[href],button,input,textarea,select,summary,[role],[contenteditable],[tabindex],[onclick]';
+    let all = [];
+    try {
+      const collect = (root) => {
+        for (const node of root.querySelectorAll(selector)) all.push(node);
+        for (const node of root.querySelectorAll('*')) {
+          if (node.shadowRoot) collect(node.shadowRoot);
+        }
+      };
+      collect(document);
+    } catch (error) {
+      all = [];
+    }
+    const controls = [];
+    let total = 0;
+    for (const el of all) {
+      const role = roleOf(el);
+      if (!controlRoles.has(role)) continue;
+      if (tagOf(el) === 'input' && typeOf(el) === 'hidden') continue;
+      if (!isVisible(el)) continue;
+      total += 1;
+      if (controls.length < maxElements) controls.push({ el: el, role: role });
+    }
+
+    const lines = [
+      `URL: ${location.href}`,
+      `Title: ${document.title || ''}`,
+      `Snapshot #${state.generation} · ${controls.length} controls` +
+        (total > controls.length ? ` of ${total}` : '') +
+        ' · refs valid until the next snapshot'
+    ];
+    for (let i = 0; i < controls.length; i++) {
+      const ref = `e${i + 1}`;
+      state.refs.set(ref, controls[i].el);
+      state.info.set(ref, {
+        role: controls[i].role,
+        name: nameOf(controls[i].el, controls[i].role),
+        tag: tagOf(controls[i].el)
+      });
+      lines.push(`[${ref}] ${lineFor(controls[i].el, controls[i].role)}`);
+    }
+    if (!controls.length) lines.push('No interactive controls found. Use browser read for page text.');
+    if (total > controls.length) lines.push(`(${total - controls.length} more controls; raise maxElements if needed)`);
+    return {
+      url: String(location.href || ''),
+      title: String(document.title || ''),
+      count: controls.length,
+      total: total,
+      generation: state.generation,
+      text: lines.join('\n')
+    };
+  }
+
+  function refInfoInTab(params) {
+    const ref = String((params && params.ref) || '').trim();
+    const state = globalThis.__webcopilotDomState;
+    const el = state && state.refs ? state.refs.get(ref) : null;
+    if (!el) return { ok: false, error: `ref ${ref} 不存在或已过期；请重新调用 browser snapshot` };
+    if (el.isConnected === false) return { ok: false, error: `ref ${ref} 已不在页面中；请重新调用 browser snapshot` };
+    const info = state.info && state.info.get ? state.info.get(ref) : null;
+    return {
+      ok: true,
+      ref: ref,
+      role: info ? info.role : '',
+      name: info ? info.name : '',
+      tag: info ? info.tag : String(el.tagName || '').toLowerCase()
+    };
+  }
+
+  function actOnRefInTab(params) {
+    const opts = params || {};
+    const ref = String(opts.ref || '').trim();
+    const op = String(opts.op || 'click').trim().toLowerCase();
+    const state = globalThis.__webcopilotDomState;
+    const el = state && state.refs && state.refs.get ? state.refs.get(ref) : null;
+    const fail = (message) => ({ ok: false, error: message, ref: ref, op: op });
+
+    if (!ref) return fail('act 需要 ref；先调用 browser snapshot 获取 ref');
+    if (!el) return fail(`ref ${ref} 不存在或已过期；请重新调用 browser snapshot`);
+    if (el.isConnected === false) {
+      try { state.refs.delete(ref); } catch (error) { /* ignore */ }
+      return fail(`ref ${ref} 已不在页面中；请重新调用 browser snapshot`);
+    }
+
+    const allowed = ['click', 'fill', 'select', 'press', 'focus', 'hover', 'scroll'];
+    if (!allowed.includes(op)) return fail(`不支持的 op：${op}。可用：${allowed.join(', ')}`);
+
+    const normalize = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    const clip = (value, max) => {
+      const text = normalize(value);
+      return text.length > max ? text.slice(0, max - 1) + '…' : text;
+    };
+    const tag = String(el.tagName || '').toLowerCase();
+    const type = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
+    let label = '';
+    try {
+      label = clip(el.getAttribute('aria-label') || el.innerText || el.textContent || el.title || '', 80);
+    } catch (error) { /* ignore */ }
+    const describe = () => ({
+      ok: true, ref: ref, op: op, tag: tag, label: label,
+      url: String(location.href || ''), title: String(document.title || '')
+    });
+    const scrollTo = () => {
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (error) { /* ignore */ }
+    };
+    const focusEl = () => {
+      try { if (typeof el.focus === 'function') el.focus({ preventScroll: false }); } catch (error) { /* ignore */ }
+    };
+
+    const selectOption = (value) => {
+      if (tag !== 'select') return fail(`select 只支持原生 <select>（当前 ${tag || '未知'}）`);
+      if (el.disabled === true) return fail('select 元素是 disabled');
+      const options = Array.from(el.options || []);
+      const wanted = normalize(value).toLowerCase();
+      let option = options.find((item) => normalize(item.value) === normalize(value));
+      if (!option) {
+        option = options.find((item) => normalize(item.label || item.textContent || item.value).toLowerCase() === wanted);
+      }
+      if (!option) {
+        option = options.find((item) => normalize(item.label || item.textContent || item.value).toLowerCase().includes(wanted));
+      }
+      if (!option) {
+        const available = options.slice(0, 20)
+          .map((item) => normalize(item.label || item.textContent || item.value))
+          .filter(Boolean).join('、');
+        return fail(`没有找到选项 “${clip(value, 60)}”。可选：${available}${options.length > 20 ? ' …' : ''}`);
+      }
+      scrollTo();
+      try { el.focus({ preventScroll: true }); } catch (error) { /* ignore */ }
+      try {
+        el.value = option.value;
+        if (el.selectedIndex !== option.index) el.selectedIndex = option.index;
+      } catch (error) {
+        return fail(`选择选项失败：${error.message || error}`);
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return Object.assign(describe(), { value: normalize(option.label || option.textContent || option.value) });
+    };
+
+    if (op === 'click') {
+      scrollTo();
+      try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (error) { /* ignore */ }
+      try {
+        if (typeof el.click === 'function') el.click();
+        else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      } catch (error) {
+        return fail(`点击失败：${error.message || error}`);
+      }
+      return describe();
+    }
+
+    if (op === 'focus') {
+      scrollTo();
+      if (typeof el.focus !== 'function') return fail('该元素不可聚焦');
+      focusEl();
+      return describe();
+    }
+
+    if (op === 'scroll') {
+      scrollTo();
+      return describe();
+    }
+
+    if (op === 'hover') {
+      scrollTo();
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const base = {
+        bubbles: true, cancelable: true, composed: true, view: window,
+        clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2
+      };
+      try {
+        if (typeof PointerEvent === 'function') {
+          for (const name of ['pointerover', 'pointerenter', 'pointermove']) {
+            el.dispatchEvent(new PointerEvent(name, Object.assign({
+              pointerId: 1, pointerType: 'mouse', isPrimary: true
+            }, base)));
+          }
+        }
+        for (const name of ['mouseover', 'mouseenter', 'mousemove']) {
+          el.dispatchEvent(new MouseEvent(name, base));
+        }
+      } catch (error) {
+        return fail(`hover 失败：${error.message || error}`);
+      }
+      return describe();
+    }
+
+    if (op === 'fill') {
+      if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
+        return fail('元素是 disabled，无法填写');
+      }
+      const value = opts.value == null ? '' : String(opts.value);
+      if (tag === 'select') return selectOption(value);
+      const isTextarea = tag === 'textarea';
+      const isInput = tag === 'input';
+      if (!isTextarea && !isInput && !el.isContentEditable) {
+        return fail('fill 只支持 input / textarea / contenteditable / select');
+      }
+      if (isInput && ['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden']
+        .includes(type)) {
+        return fail(`input[type=${type}] 不支持 fill；${type === 'checkbox' || type === 'radio' ? '用 click 切换' : '请换用合适的操作'}`);
+      }
+      scrollTo();
+      focusEl();
+      if (el.isContentEditable) {
+        let inserted = false;
+        try {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          inserted = document.execCommand('insertText', false, value);
+        } catch (error) {
+          inserted = false;
+        }
+        if (!inserted) {
+          el.textContent = value;
+          try {
+            el.dispatchEvent(new InputEvent('input', {
+              bubbles: true, composed: true, inputType: 'insertText', data: value
+            }));
+          } catch (error) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+      } else {
+        const proto = isTextarea ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+        try {
+          if (descriptor && descriptor.set) descriptor.set.call(el, value);
+          else el.value = value;
+        } catch (error) {
+          try { el.value = value; } catch (fallbackError) {
+            return fail(`设置 value 失败：${fallbackError.message || fallbackError}`);
+          }
+        }
+        try {
+          if (typeof InputEvent === 'function') {
+            el.dispatchEvent(new InputEvent('input', {
+              bubbles: true, composed: true, inputType: 'insertText', data: value
+            }));
+          } else {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        } catch (error) {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return Object.assign(describe(), {
+        value: value.length > 200 ? value.slice(0, 200) + '…' : value
+      });
+    }
+
+    if (op === 'select') return selectOption(opts.value == null ? '' : String(opts.value));
+
+    if (op === 'press') {
+      const key = String(opts.value == null ? '' : opts.value).trim();
+      if (!key) return fail('press 需要 value（键名，如 Enter、Escape、ArrowDown）');
+      if (el.disabled === true) return fail('元素是 disabled');
+      scrollTo();
+      focusEl();
+      const actualKey = key === 'Space' ? ' ' : key;
+      const keyCodes = {
+        Enter: 13, Escape: 27, Tab: 9, ' ': 32, Space: 32, Backspace: 8, Delete: 46,
+        ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+        Home: 36, End: 35, PageUp: 33, PageDown: 34
+      };
+      const keyCode = keyCodes[key] || (actualKey.length === 1 ? actualKey.toUpperCase().charCodeAt(0) : 0);
+      const init = {
+        key: actualKey, code: key === 'Space' ? 'Space' : key,
+        keyCode: keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true, view: window
+      };
+      let notPrevented = true;
+      try {
+        notPrevented = el.dispatchEvent(new KeyboardEvent('keydown', init));
+        if (actualKey.length === 1) el.dispatchEvent(new KeyboardEvent('keypress', init));
+        el.dispatchEvent(new KeyboardEvent('keyup', init));
+      } catch (error) {
+        return fail(`press 失败：${error.message || error}`);
+      }
+      const isTextInput = tag === 'input' &&
+        !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden']
+          .includes(type);
+      if (notPrevented && actualKey === 'Enter' && isTextInput && el.form &&
+          typeof el.form.requestSubmit === 'function') {
+        try { el.form.requestSubmit(); } catch (error) { /* ignore */ }
+      }
+      return Object.assign(describe(), { key: actualKey });
+    }
+
+    return fail(`不支持的 op：${op}`);
+  }
+
   // ------------------------------------------------------------------------------------------------------------- #
   // browser tool (chrome.* integration)
   // ------------------------------------------------------------------------------------------------------------- #
@@ -1029,6 +1590,12 @@
     const raw = error && typeof error === 'object' ? (error.message || String(error)) : String(error || '未知错误');
     if (/Cannot access contents of (the page|url)|Cannot access a chrome|Missing host permission|must request permission|Cannot access the page/i.test(raw)) {
       return `无法读取该网页（${raw}）。请确认这是普通的 http(s) 页面；切换或刷新标签页后，请重新点击浏览器工具栏的 WebCopilot 图标以临时授权当前标签页。要读取任意标签页，可在设置页的 FreeHand 区域点击“授权所有网站”。`;
+    }
+    if (/Another debugger is already attached|Cannot attach to this tab|Cannot attach to the target/i.test(raw)) {
+      return `无法接入可信输入：这个标签页已有调试器连接，或该页面不允许调试（${raw}）。请关闭该页的开发者工具后重试。`;
+    }
+    if (/Access to the debugger API is not allowed|debugger.*permission|permission.*debugger/i.test(raw)) {
+      return `可信输入（CDP）未授权（${raw}）。请在侧边栏的 FreeHand 工具栏点击 “可信输入”，或在设置页的 FreeHand 区域启用后重试。`;
     }
     if (/No tab with id/i.test(raw)) return `找不到这个标签页（可能已经关闭）：${raw}`;
     return raw;
@@ -1079,6 +1646,151 @@
     return results[0].result;
   }
 
+  // ------------------------------------------------------------------------------------------------------------- #
+  // trusted input: generic CDP bridge (chrome.debugger)
+  // ------------------------------------------------------------------------------------------------------------- #
+
+  function normalizeCdpCommands(raw) {
+    if (!Array.isArray(raw) || !raw.length) {
+      throw new Error('cdp 需要 commands 数组（1-64 步）');
+    }
+    if (raw.length > MAX_CDP_STEPS) {
+      throw new Error(`cdp 的 commands 最多 ${MAX_CDP_STEPS} 步，收到 ${raw.length} 步`);
+    }
+    return raw.map((entry, index) => {
+      const prefix = `cdp 第 ${index + 1} 步`;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`${prefix}：需要对象`);
+      }
+      if (entry.waitForEvent !== undefined) {
+        const event = String(entry.waitForEvent || '').trim();
+        if (!/^[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*$/.test(event)) {
+          throw new Error(`${prefix}：waitForEvent 必须形如 "Input.dragIntercepted"`);
+        }
+        return {
+          kind: 'wait',
+          event: event,
+          timeoutMs: clampInt(entry.timeoutMs, 100, 10000, 2000)
+        };
+      }
+      const method = String(entry.method || '').trim();
+      if (!/^[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*$/.test(method)) {
+        throw new Error(`${prefix}：method 必须形如 "Input.dispatchMouseEvent"`);
+      }
+      const params = entry.params === undefined ? {} : entry.params;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        throw new Error(`${prefix}：params 必须是对象`);
+      }
+      return { kind: 'call', method: method, params: params };
+    });
+  }
+
+  // 参数里唯一的 {"$event":"data.items.0"} 会被替换为最近一次 waitForEvent 的对应字段。
+  function resolveCdpEventRefs(value, eventParams) {
+    if (Array.isArray(value)) {
+      return value.map((item) => resolveCdpEventRefs(item, eventParams));
+    }
+    if (value && typeof value === 'object') {
+      const keys = Object.keys(value);
+      if (keys.length === 1 && keys[0] === '$event') {
+        const path = String(value.$event == null ? '' : value.$event);
+        let current = eventParams;
+        for (const part of path.split('.').filter(Boolean)) {
+          if (current == null) break;
+          current = current[part];
+        }
+        if (current === undefined) throw new Error(`CDP 事件中找不到字段：$event=${path}`);
+        return current;
+      }
+      const out = {};
+      for (const key of keys) out[key] = resolveCdpEventRefs(value[key], eventParams);
+      return out;
+    }
+    return value;
+  }
+
+  // 在整批命令期间监听事件（避免 mousePressed 后事件先于 wait 步骤到达而丢失）。
+  function cdpEventWaiter(tabId, wantedEvents) {
+    const queue = new Map();
+    const waiters = [];
+    const listener = (source, method, params) => {
+      if (!source || source.tabId !== tabId || !wantedEvents.has(method)) return;
+      const at = waiters.findIndex((waiter) => waiter.method === method);
+      if (at !== -1) {
+        const waiter = waiters.splice(at, 1)[0];
+        clearTimeout(waiter.timer);
+        waiter.resolve(params || {});
+        return;
+      }
+      const list = queue.get(method) || [];
+      list.push(params || {});
+      queue.set(method, list);
+    };
+    chrome.debugger.onEvent.addListener(listener);
+    return {
+      wait(method, timeoutMs) {
+        const list = queue.get(method);
+        if (list && list.length) {
+          const params = list.shift();
+          if (!list.length) queue.delete(method);
+          return Promise.resolve(params);
+        }
+        return new Promise((resolve, reject) => {
+          const waiter = { method: method, resolve: resolve, timer: null };
+          waiter.timer = setTimeout(() => {
+            const at = waiters.indexOf(waiter);
+            if (at !== -1) waiters.splice(at, 1);
+            reject(new Error(`等待 CDP 事件 ${method} 超时（${timeoutMs}ms）`));
+          }, timeoutMs);
+          waiters.push(waiter);
+        });
+      },
+      dispose() {
+        try { chrome.debugger.onEvent.removeListener(listener); } catch (error) { /* ignore */ }
+        while (waiters.length) {
+          const waiter = waiters.pop();
+          clearTimeout(waiter.timer);
+        }
+      }
+    };
+  }
+
+  async function hasDebuggerPermission() {
+    try {
+      if (!chrome.permissions || typeof chrome.permissions.contains !== 'function') return false;
+      return Boolean(await chrome.permissions.contains({ permissions: ['debugger'] }));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  async function runCdpCommands(tabId, commands) {
+    await chrome.debugger.attach({ tabId: tabId }, CDP_VERSION);
+    const wanted = new Set(commands.filter((step) => step.kind === 'wait').map((step) => step.event));
+    let events = null;
+    try {
+      events = cdpEventWaiter(tabId, wanted);
+      const results = [];
+      let lastEvent = null;
+      for (let i = 0; i < commands.length; i++) {
+        const step = commands[i];
+        if (step.kind === 'wait') {
+          lastEvent = await events.wait(step.event, step.timeoutMs);
+          results.push({ step: i + 1, event: step.event, params: lastEvent });
+          continue;
+        }
+        const params = lastEvent ? resolveCdpEventRefs(step.params, lastEvent) : step.params;
+        const result = await chrome.debugger.sendCommand(
+          { tabId: tabId }, step.method, params);
+        results.push({ step: i + 1, method: step.method, result: result === undefined ? null : result });
+      }
+      return results;
+    } finally {
+      if (events) events.dispose();
+      try { await chrome.debugger.detach({ tabId: tabId }); } catch (error) { /* already detached */ }
+    }
+  }
+
   async function waitForTabComplete(tabId, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -1101,6 +1813,93 @@
 
     try {
       switch (action) {
+        case 'snapshot': {
+          const tab = await browserTab(params.tabId);
+          const maxElements = clampInt(params.maxElements, 1, 300, 120);
+          const result = await runInTab(tab, snapshotInTab, { maxElements: maxElements });
+          if (!result || !result.text) throw new Error('生成页面控件快照失败：页面脚本没有返回内容');
+          return {
+            state: 'done',
+            summary: `${result.count} 个控件${result.total > result.count ? ` / ${result.total}` : ''}`,
+            output: result.text
+          };
+        }
+        case 'act': {
+          const tab = await browserTab(params.tabId);
+          const ref = String(params.ref || '').trim();
+          const op = String(params.op || 'click').trim().toLowerCase();
+          if (!ref) throw new Error('act 需要 ref；请先调用 browser snapshot 获取控件引用');
+          const allowedOps = ['click', 'fill', 'select', 'press', 'focus', 'hover', 'scroll'];
+          if (!allowedOps.includes(op)) {
+            throw new Error(`不支持的 act op：${op}。可用：${allowedOps.join(', ')}`);
+          }
+          if (['click', 'fill', 'select', 'press'].includes(op)) {
+            const info = await runInTab(tab, refInfoInTab, { ref: ref });
+            if (!info || !info.ok) {
+              const message = (info && info.error) || '控件引用不存在或已过期';
+              return {
+                state: 'error',
+                summary: message,
+                output: JSON.stringify({ error: message, ref: ref, op: op })
+              };
+            }
+            if (typeof h.approve !== 'function') {
+              return {
+                state: 'denied',
+                summary: '操作页面控件需要用户确认',
+                output: JSON.stringify({ error: '操作页面控件需要用户确认，但当前没有确认入口。' })
+              };
+            }
+            let approved = false;
+            try {
+              approved = await h.approve({
+                action: 'act',
+                op: op,
+                ref: ref,
+                value: params.value,
+                role: info.role || '',
+                name: info.name || '',
+                tabId: tab.id,
+                tabTitle: tab.title || '',
+                tabUrl: tab.url || ''
+              });
+            } catch (error) {
+              approved = false;
+            }
+            if (!approved) {
+              return {
+                state: 'denied',
+                summary: `用户拒绝了 ${op} ${ref}`,
+                output: JSON.stringify({ error: 'The user declined this page action. Ask before trying it again.' })
+              };
+            }
+          }
+          const result = await runInTab(tab, actOnRefInTab, {
+            ref: ref,
+            op: op,
+            value: params.value
+          });
+          if (!result || !result.ok) {
+            const message = (result && result.error) || '操作页面控件失败';
+            return {
+              state: 'error',
+              summary: message,
+              output: JSON.stringify({ error: message, ref: ref, op: op })
+            };
+          }
+          if (op === 'click' || op === 'press') {
+            await sleep(350);
+            let current = null;
+            try { current = await chrome.tabs.get(tab.id); } catch (error) { current = null; }
+            if (current && current.status === 'loading') await waitForTabComplete(tab.id, 6000);
+            try { current = await chrome.tabs.get(tab.id); } catch (error) { /* ignore */ }
+            if (current) {
+              result.url = current.url || result.url;
+              result.title = current.title || result.title;
+            }
+          }
+          return { state: 'done', summary: `${op} ${ref}`, output: JSON.stringify(result) };
+        }
         case 'read': {
           const tab = await browserTab(params.tabId);
           const maxChars = clampInt(params.maxChars, 500, MAX_PAGE_CHARS, DEFAULT_PAGE_CHARS);
@@ -1280,8 +2079,54 @@
             `Current page: ${current ? `${current.title || ''} — ${current.url || ''}` : 'unknown'}`;
           return { state: 'done', summary: `点击 “${label}”`, output: output };
         }
+        case 'cdp': {
+          const tab = await browserTab(params.tabId);
+          const commands = normalizeCdpCommands(params.commands);
+          if (typeof h.isCdpEnabled === 'function' && !h.isCdpEnabled()) {
+            const message = '可信输入（CDP）已关闭：请用户在侧边栏的 FreeHand 工具栏点击 “可信输入” 开启后再试。';
+            return { state: 'denied', summary: '可信输入已关闭', output: JSON.stringify({ error: message }) };
+          }
+          if (!(await hasDebuggerPermission())) {
+            const message = '可信输入（CDP）不可用：扩展缺少必需的 debugger 权限。请重新加载扩展，并确认安装时授予了调试器权限。';
+            return { state: 'denied', summary: '缺少 debugger 权限', output: JSON.stringify({ error: message }) };
+          }
+          if (typeof h.approve !== 'function') {
+            return {
+              state: 'denied',
+              summary: '可信输入需要用户确认',
+              output: JSON.stringify({ error: '可信输入需要用户确认，但当前没有确认入口。' })
+            };
+          }
+          let approved = false;
+          try {
+            approved = await h.approve({
+              action: 'cdp',
+              tabId: tab.id,
+              tabTitle: tab.title || '',
+              tabUrl: tab.url || '',
+              commands: commands.map((step) => step.kind === 'wait'
+                ? `wait ${step.event}`
+                : step.method)
+            });
+          } catch (error) {
+            approved = false;
+          }
+          if (!approved) {
+            return {
+              state: 'denied',
+              summary: '用户拒绝了可信输入',
+              output: JSON.stringify({ error: 'The user declined this CDP action. Ask before trying it again.' })
+            };
+          }
+          const results = await runCdpCommands(tab.id, commands);
+          return {
+            state: 'done',
+            summary: `${commands.length} 步 CDP`,
+            output: JSON.stringify({ tabId: tab.id, results: results })
+          };
+        }
         default:
-          throw new Error(`未知的 browser action：${action || '(空)'}。可用：read, tabs, selection, find, links, scroll, open, activate, click`);
+          throw new Error(`未知的 browser action：${action || '(空)'}。可用：read, tabs, selection, find, links, scroll, open, activate, click, cdp`);
       }
     } catch (error) {
       return errorOutcome(error);
@@ -1297,6 +2142,8 @@
     MAX_STEPS: MAX_STEPS,
     DEFAULT_PAGE_CHARS: DEFAULT_PAGE_CHARS,
     MAX_PAGE_CHARS: MAX_PAGE_CHARS,
+    MAX_CDP_STEPS: MAX_CDP_STEPS,
+    CDP_VERSION: CDP_VERSION,
     PAGE_ORIGINS: PAGE_ORIGINS,
     SYSTEM_PROMPT: SYSTEM_PROMPT,
     TOOLS: TOOLS,
@@ -1319,6 +2166,9 @@
     executeBrowserTool: executeBrowserTool,
     formatPageResult: formatPageResult,
     extractPageInTab: extractPageInTab,
+    snapshotInTab: snapshotInTab,
+    refInfoInTab: refInfoInTab,
+    actOnRefInTab: actOnRefInTab,
     selectionInTab: selectionInTab,
     findInTab: findInTab,
     collectLinksInTab: collectLinksInTab,

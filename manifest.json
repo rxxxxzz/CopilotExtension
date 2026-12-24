@@ -9,7 +9,8 @@
     "activeTab",
     "scripting",
     "tabs",
-    "sidePanel"
+    "sidePanel",
+    "debugger"
   ],
   "host_permissions": [
     "https://api.deepseek.com/*",
@@ -57,4 +58,4 @@
       "description": "翻译选中文本"
     }
   }
-} 
+}
