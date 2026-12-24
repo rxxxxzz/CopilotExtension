@@ -60,7 +60,7 @@
     .app {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       padding: 14px 16px;
     }
 
@@ -128,7 +128,7 @@
     .card {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       padding: 12px 14px;
       border: 1px solid var(--border);
       border-radius: 12px;

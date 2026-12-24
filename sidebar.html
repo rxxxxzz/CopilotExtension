@@ -11,6 +11,8 @@
       --text-secondary: #666666;
       --accent-color: #1a73e8;
       --accent-hover: #1557b0;
+      --auto-approve-color: #c2410c;
+      --auto-approve-text: #ffffff;
       --message-user-bg: #e3f2fd;
       --message-assistant-bg: #f5f5f5;
       --message-error-bg: #ffebee;
@@ -32,6 +34,8 @@
         --text-secondary: #9aa0a6;
         --accent-color: #8ab4f8;
         --accent-hover: #93b7f8;
+        --auto-approve-color: #fdba74;
+        --auto-approve-text: #202124;
         --message-user-bg: #1a4c7c;
         --message-assistant-bg: #303134;
         --message-error-bg: #4a1515;
@@ -488,6 +492,7 @@
     /* ---- FreeHand 浏览器代理 ---- */
     .freehand-bar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       padding: 0 0 8px;
@@ -520,8 +525,14 @@
       color: var(--bg-secondary);
     }
 
+    .freehand-toggle.auto-approve.active {
+      background-color: var(--auto-approve-color);
+      border-color: var(--auto-approve-color);
+      color: var(--auto-approve-text);
+    }
+
     .freehand-hint {
-      flex: 1;
+      flex: 1 1 120px;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -679,6 +690,8 @@
                 title="切换 FreeHand 浏览器代理：模型可以调用浏览器工具读取当前网页">FreeHand · 关</button>
         <button id="freehandCdpButton" class="freehand-toggle" aria-pressed="false"
                 title="可信输入（CDP）：让 FreeHand 用真实鼠标键盘事件操作网页（可选）">可信输入 · 关</button>
+        <button id="freehandAutoApproveButton" class="freehand-toggle auto-approve" aria-pressed="false"
+                title="点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认">自动允许 · 关</button>
         <span class="freehand-hint" id="freehandHint">未开启：纯聊天</span>
       </div>
       <div class="input-container">

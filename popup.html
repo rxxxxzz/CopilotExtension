@@ -70,7 +70,14 @@
           <input type="checkbox" id="freehandEnabled">
           <span class="toggle-copy">
             <span class="toggle-title">启用 FreeHand 模式</span>
-            <span class="toggle-desc">模型可调用浏览器工具读取当前网页、标签页和选中文本，也可查找、滚动、打开或点击（需要时会先确认）。</span>
+            <span class="toggle-desc">模型可读取当前网页、标签页与选中文本，并按需查找、滚动、打开或点击（需要时会先确认）。</span>
+          </span>
+        </label>
+        <label class="toggle-row" for="freehandAutoApprove">
+          <input type="checkbox" id="freehandAutoApprove">
+          <span class="toggle-copy">
+            <span class="toggle-title">Auto-Approve · 自动允许操作</span>
+            <span class="toggle-desc">自动允许点击、填写和可信输入（CDP），不再逐次确认；仅在信任页面时开启，可在侧栏关闭。</span>
           </span>
         </label>
         <div class="permission-row">

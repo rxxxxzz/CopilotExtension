@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const apiModelSelect = document.getElementById('apiModel');
   const webSearchCheckbox = document.getElementById('webSearchEnabled');
   const freehandCheckbox = document.getElementById('freehandEnabled');
+  const freehandAutoApproveCheckbox = document.getElementById('freehandAutoApprove');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
   const grantPagePermissionButton = document.getElementById('grantPagePermission');
@@ -88,7 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
     }
@@ -101,6 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     webSearchCheckbox.checked = Boolean(result.webSearchEnabled);
     freehandCheckbox.checked = Boolean(result.freehandEnabled);
+    if (freehandAutoApproveCheckbox) freehandAutoApproveCheckbox.checked = Boolean(result.freehandAutoApprove);
     applyProtocolUi(false);
   });
 
@@ -178,7 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
           apiProtocol: apiProtocolSelect.value,
           apiModel: apiModelSelect.value,
           webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked,
-          freehandEnabled: freehandCheckbox.checked
+          freehandEnabled: freehandCheckbox.checked,
+          freehandAutoApprove: Boolean(freehandAutoApproveCheckbox && freehandAutoApproveCheckbox.checked)
         }, () => {
           if (chrome.runtime.lastError) {
             reject(chrome.runtime.lastError);

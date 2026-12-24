@@ -42,9 +42,11 @@ const freehandConfirmAllow = document.getElementById('freehandConfirmAllow');
 const freehandConfirmAllowAll = document.getElementById('freehandConfirmAllowAll');
 const freehandConfirmDeny = document.getElementById('freehandConfirmDeny');
 const freehandCdpButton = document.getElementById('freehandCdpButton');
+const freehandAutoApproveButton = document.getElementById('freehandAutoApproveButton');
 let freehandEnabled = false;
 let freehandConfirmFinish = null;
 let freehandCdpEnabled = false;
+let freehandAutoApproveEnabled = false;
 
 // ---- FreeHand UI ----
 
@@ -76,11 +78,32 @@ function setFreehandCdpUi(enabled) {
     : '点击开启 CDP 可信输入：FreeHand 可以发送真实鼠标键盘事件，每次仍会确认';
 }
 
+function setFreehandAutoApproveUi(enabled) {
+  if (!freehandAutoApproveButton) return;
+  freehandAutoApproveEnabled = Boolean(enabled);
+  freehandAutoApproveButton.classList.toggle('active', freehandAutoApproveEnabled);
+  freehandAutoApproveButton.setAttribute('aria-pressed', freehandAutoApproveEnabled ? 'true' : 'false');
+  freehandAutoApproveButton.textContent = freehandAutoApproveEnabled ? '自动允许 · 开' : '自动允许 · 关';
+  freehandAutoApproveButton.title = freehandAutoApproveEnabled
+    ? 'Auto-Approve 已开启（点击关闭）：FreeHand 的点击、填写和可信输入操作将自动允许，不再逐次确认'
+    : '点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认';
+}
+
 if (freehandCdpButton) {
   freehandCdpButton.addEventListener('click', () => {
     const next = !freehandCdpEnabled;
     setFreehandCdpUi(next);
     chrome.storage.sync.set({ freehandCdpEnabled: next });
+  });
+}
+
+if (freehandAutoApproveButton) {
+  freehandAutoApproveButton.addEventListener('click', () => {
+    const next = !freehandAutoApproveEnabled;
+    setFreehandAutoApproveUi(next);
+    chrome.storage.sync.set({ freehandAutoApprove: next });
+    // 开启时，立即放行当前正在等待确认的操作。
+    if (next && freehandConfirmFinish) freehandConfirmFinish(true);
   });
 }
 
@@ -1025,7 +1048,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       signal: signal,
       executeBrowser: (args) => freeHandApi.executeBrowserTool(args, {
         approve: (request) => {
-          if (autoApproveTurn) return Promise.resolve(true);
+          if (autoApproveTurn || freehandAutoApproveEnabled) return Promise.resolve(true);
           return askFreehandConfirm(request, signal, () => {
             autoApproveTurn = true;
             void updateStatus(chatId, streamedText, '已一键允许本轮 FreeHand 全部操作', 'success');
@@ -1422,6 +1445,11 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync' && changes.freehandCdpEnabled) {
     setFreehandCdpUi(Boolean(changes.freehandCdpEnabled.newValue));
   }
+  if (namespace === 'sync' && changes.freehandAutoApprove) {
+    setFreehandAutoApproveUi(Boolean(changes.freehandAutoApprove.newValue));
+    // 设置页开启 Auto-Approve 时，也立即放行当前等待确认的操作。
+    if (freehandAutoApproveEnabled && freehandConfirmFinish) freehandConfirmFinish(true);
+  }
 });
 
 // 添加样式
@@ -1547,10 +1575,11 @@ document.head.appendChild(style);
 
 // 初始化
 setFreehandUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled'], (result) => {
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
   setFreehandUi();
   setFreehandCdpUi(freehandCdpEnabled);
+  setFreehandAutoApproveUi(Boolean(result.freehandAutoApprove));
 });
 loadChats();
