@@ -10,7 +10,8 @@
     "scripting",
     "tabs",
     "sidePanel",
-    "debugger"
+    "debugger",
+    "alarms"
   ],
   "host_permissions": [
     "https://api.deepseek.com/*",

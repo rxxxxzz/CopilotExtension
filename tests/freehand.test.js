@@ -722,3 +722,128 @@ test('browser cdp requires debugger permission and respects the user toggle and 
     globalThis.chrome = savedChrome;
   }
 });
+
+test('buildSystemPrompt injects Personal Memory only when enabled; memory tool instructions are optional', () => {
+  const prompt = FreeHand.buildSystemPrompt({
+    personalMemoryEnabled: true,
+    personalProfile: '用户希望用中文回答，先给结论。',
+    memoryTool: true
+  });
+  assert.match(prompt, /Tools: browser, context, memory\./);
+  assert.match(prompt, /PERSONAL MEMORY/);
+  assert.match(prompt, /用户希望用中文回答，先给结论/);
+  assert.match(prompt, /PERSONAL MEMORY TOOL/);
+  assert.match(prompt, /complete new profile/i);
+
+  const withoutTool = FreeHand.buildSystemPrompt({
+    personalMemoryEnabled: true,
+    personalProfile: 'only profile',
+    memoryTool: false
+  });
+  assert.match(withoutTool, /only profile/);
+  assert.ok(!withoutTool.includes('PERSONAL MEMORY TOOL'));
+
+  assert.equal(FreeHand.buildSystemPrompt({ personalMemoryEnabled: false, personalProfile: 'ignored' }), FreeHand.SYSTEM_PROMPT);
+  assert.equal(FreeHand.buildSystemPrompt(), FreeHand.SYSTEM_PROMPT);
+
+  const described = FreeHand.describeToolCall('memory', { content: 'abc' });
+  assert.equal(described.tool, 'memory');
+  assert.equal(described.label, '更新 Personal Memory');
+  assert.equal(described.detail, '3 字符');
+});
+
+test('runFreeHandAgent offers the memory write tool only with Personal Memory enabled', async () => {
+  const toolResponse = new Response([
+    'data: ' + JSON.stringify({
+      choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_mem', type: 'function', function: {
+        name: 'memory',
+        arguments: JSON.stringify({ content: '用户喜欢简洁的中文回答。' })
+      } }] } }]
+    }) + '\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join(''), { status: 200 });
+  const answerResponse = new Response([
+    'data: {"choices":[{"delta":{"content":"记住了。"}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join(''), { status: 200 });
+
+  const requests = [];
+  let index = 0;
+  const memoryCalls = [];
+  const result = await FreeHand.runFreeHandAgent({
+    apiKey: 'sk-test',
+    conversation: [{ role: 'user', content: '请记住我喜欢简洁的中文。' }],
+    personalMemoryEnabled: true,
+    personalProfile: '旧画像',
+    executeMemory: async (args) => {
+      memoryCalls.push(args);
+      return { state: 'done', summary: '更新 Personal Memory', output: JSON.stringify({ ok: true }) };
+    },
+    fetchImpl: async (url, init) => {
+      requests.push(JSON.parse(init.body));
+      return [toolResponse, answerResponse][index++];
+    }
+  });
+
+  assert.equal(result.content, '记住了。');
+  assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['browser', 'context', 'memory']);
+  assert.match(requests[0].messages[0].content, /旧画像/);
+  assert.match(requests[0].messages[0].content, /PERSONAL MEMORY TOOL/);
+  assert.deepEqual(memoryCalls, [{ content: '用户喜欢简洁的中文回答。' }]);
+  const toolMessage = requests[1].messages.find((message) => message.role === 'tool');
+  assert.match(toolMessage.content, /"ok":true/);
+
+  // 没开启时，即使传了 executeMemory 也不暴露 memory 工具，也不注入画像。
+  const noMemoryRequests = [];
+  await FreeHand.runFreeHandAgent({
+    apiKey: 'sk-test',
+    conversation: [{ role: 'user', content: '不用记忆' }],
+    personalMemoryEnabled: false,
+    personalProfile: 'should not appear',
+    executeMemory: async () => ({ state: 'done', output: '{}' }),
+    fetchImpl: async (url, init) => {
+      noMemoryRequests.push(JSON.parse(init.body));
+      return new Response([
+        'data: {"choices":[{"delta":{"content":"好"}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n'
+      ].join(''), { status: 200 });
+    }
+  });
+  assert.deepEqual(noMemoryRequests[0].tools.map((tool) => tool.function.name), ['browser', 'context']);
+  assert.ok(!noMemoryRequests[0].messages[0].content.includes('should not appear'));
+});
+
+test('browser cdp aborts a sendCommand that never settles, reports an error and detaches', async () => {
+  const savedChrome = globalThis.chrome;
+  const log = [];
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [{ id: 7, title: 'Editor', url: 'https://example.com' }]
+    },
+    permissions: { contains: async () => true },
+    debugger: {
+      attach: async () => { log.push('attach'); },
+      detach: async () => { log.push('detach'); },
+      // Runtime.evaluate 的 awaitPromise 等了一个永不 settle 的 Promise 时，
+      // Chrome 的 sendCommand 也永远不返回。
+      sendCommand: () => new Promise(() => {}),
+      onEvent: { addListener: () => {}, removeListener: () => {} }
+    }
+  };
+  try {
+    const outcome = await FreeHand.executeBrowserTool(
+      { action: 'cdp', commands: [{ method: 'Runtime.evaluate', params: { expression: 'new Promise(() => {})', awaitPromise: true } }] },
+      { approve: async () => true, isCdpEnabled: () => true, cdpCommandTimeoutMs: 30 }
+    );
+    assert.equal(outcome.state, 'error');
+    assert.match(outcome.output, /等待超过 30ms/);
+    assert.match(outcome.output, /Runtime\.evaluate/);
+    assert.equal(log[0], 'attach');
+    assert.equal(log[log.length - 1], 'detach');
+  } finally {
+    globalThis.chrome = savedChrome;
+  }
+});

@@ -43,11 +43,46 @@ const freehandConfirmAllowAll = document.getElementById('freehandConfirmAllowAll
 const freehandConfirmDeny = document.getElementById('freehandConfirmDeny');
 const freehandCdpButton = document.getElementById('freehandCdpButton');
 const freehandAutoApproveButton = document.getElementById('freehandAutoApproveButton');
+const personalMemoryApi = window.PersonalMemory;
+const freehandMemoryButton = document.getElementById('freehandMemoryButton');
+const memoryPanel = document.getElementById('memoryPanel');
+const memoryPanelMeta = document.getElementById('memoryPanelMeta');
+const memoryCloseButton = document.getElementById('memoryCloseButton');
+const memoryProfileInput = document.getElementById('memoryProfileInput');
+const memoryProfileCount = document.getElementById('memoryProfileCount');
+const memoryProfileUpdated = document.getElementById('memoryProfileUpdated');
+const memorySaveButton = document.getElementById('memorySaveButton');
+const memoryClearProfileButton = document.getElementById('memoryClearProfileButton');
+const memoryProfileStatus = document.getElementById('memoryProfileStatus');
+const memoryObserverStatus = document.getElementById('memoryObserverStatus');
+const memoryCurateButton = document.getElementById('memoryCurateButton');
+const memoryClearObservationsButton = document.getElementById('memoryClearObservationsButton');
+const memoryCuratorStatus = document.getElementById('memoryCuratorStatus');
+const memoryRecentSummary = document.getElementById('memoryRecentSummary');
+const memoryRecentList = document.getElementById('memoryRecentList');
 let freehandEnabled = false;
 let freehandConfirmFinish = null;
 let freehandCdpEnabled = false;
 let freehandAutoApproveEnabled = false;
 let freehandMaxSteps = Number.isInteger(freeHandApi && freeHandApi.MAX_STEPS) ? freeHandApi.MAX_STEPS : 24;
+let personalMemoryEnabled = true;
+let personalObservationEnabled = false;
+let personalMemory = { version: 1, profile: '', updatedAt: 0, updatedBy: '' };
+let personalObservations = [];
+let personalCurator = { lastAttemptAt: 0, lastRunAt: 0, lastError: '', lastChange: '', lastBasis: '', lastObservationCount: 0 };
+let memoryProfileDirty = false;
+let memoryCuratorBusy = false;
+
+// FreeHand 运行归属：每个侧边栏页面实例一个 id。运行期间在 storage.session 写心跳；
+// 页面重新载入后，内存里的循环已经不存在，但 storage.local 里可能还留着上一条
+// 「正在…」的 info 状态和 state:"running" 的步骤。靠心跳才能区分「另一窗口真的在跑」
+// 和「残留的僵尸运行态」。
+const SIDEBAR_INSTANCE_ID = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+  ? crypto.randomUUID()
+  : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+const FREEHAND_RUN_KEY_PREFIX = 'freehandActiveRun:';
+const FREEHAND_RUN_HEARTBEAT_MS = 2000;
+const FREEHAND_RUN_STALE_MS = 15000;
 
 // ---- FreeHand UI ----
 
@@ -88,6 +123,343 @@ function setFreehandAutoApproveUi(enabled) {
   freehandAutoApproveButton.title = freehandAutoApproveEnabled
     ? 'Auto-Approve 已开启（点击关闭）：FreeHand 的点击、填写和可信输入操作将自动允许，不再逐次确认'
     : '点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认';
+}
+
+function freehandRunKey() {
+  return FREEHAND_RUN_KEY_PREFIX + SIDEBAR_INSTANCE_ID;
+}
+
+// 当前仍然存活（心跳够新）的 FreeHand 运行。
+async function getFreshFreehandRuns() {
+  try {
+    const all = await new Promise((resolve) => {
+      chrome.storage.session.get(null, (result) => {
+        void chrome.runtime.lastError;
+        resolve(result || {});
+      });
+    });
+    const now = Date.now();
+    return Object.keys(all)
+      .filter((key) => key.startsWith(FREEHAND_RUN_KEY_PREFIX))
+      .map((key) => all[key])
+      .filter((run) => run && now - Number(run.at || 0) < FREEHAND_RUN_STALE_MS);
+  } catch (error) {
+    return [];
+  }
+}
+
+// 侧边栏重新载入 / 重新打开后，内存里属于旧页面的 FreeHand 循环已经不存在：
+// 没有代码会再回来写 onToolEnd / onNote / 完成状态。把这类残留的 info 状态和
+// running 步骤标成中断，避免 UI 一直转圈（此时输入已可用）。
+async function reconcileInterruptedFreehandRuns() {
+  const liveRuns = await getFreshFreehandRuns();
+  const now = Date.now();
+  let changed = false;
+  for (const chat of chats) {
+    for (const message of (chat.messages || [])) {
+      if (!message || message.type !== 'assistant') continue;
+      const steps = Array.isArray(message.freehandSteps) ? message.freehandSteps : [];
+      const isFreehand = steps.length > 0 ||
+        Boolean(message.status && /FreeHand/.test(message.status.text || ''));
+      if (!isFreehand) continue;
+      const runningSteps = steps.filter((step) => step && step.state === 'running');
+      const isInfo = Boolean(message.status && message.status.type === 'info');
+      if (!runningSteps.length && !isInfo) continue;
+      const live = liveRuns.some((run) =>
+        run.chatId === chat.id && run.messageTimestamp === message.timestamp);
+      if (live) continue;
+      for (const step of runningSteps) {
+        step.state = 'error';
+        step.summary = '已中断';
+        if (step.startedAt) step.durationMs = Math.max(0, now - step.startedAt);
+      }
+      if (isInfo) {
+        message.status = {
+          type: 'warning',
+          text: 'FreeHand 运行已中断（侧边栏已重新载入或连接已断开），请重试',
+          timestamp: now,
+          loadingStartTime: null
+        };
+      }
+      changed = true;
+    }
+  }
+  if (changed) {
+    console.warn('WebCopilot: 检测到没有存活执行上下文的 FreeHand 运行，已标记为中断');
+    await saveChats();
+  }
+  return changed;
+}
+
+// ---- Personal Memory：一份画像 + L2 常驻观察（background.js 采集、每日 curator 整理） ----
+
+function memoryTimeText(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(Number(ts)).toLocaleString();
+  } catch (error) {
+    return '';
+  }
+}
+
+function normalizeCuratorUiState(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    lastAttemptAt: Number(source.lastAttemptAt) || 0,
+    lastRunAt: Number(source.lastRunAt) || 0,
+    lastError: typeof source.lastError === 'string' ? source.lastError : '',
+    lastChange: typeof source.lastChange === 'string' ? source.lastChange : '',
+    lastBasis: typeof source.lastBasis === 'string' ? source.lastBasis : '',
+    lastObservationCount: Number(source.lastObservationCount) || 0
+  };
+}
+
+function updateMemoryProfileCount() {
+  if (!memoryProfileCount || !memoryProfileInput) return;
+  const limit = (personalMemoryApi && personalMemoryApi.PROFILE_MAX_CHARS) || 2400;
+  memoryProfileCount.textContent = `${memoryProfileInput.value.length} / ${limit}`;
+}
+
+function setPersonalMemoryUi() {
+  if (freehandMemoryButton) {
+    freehandMemoryButton.textContent = personalMemory.profile ? '记忆 ●' : '记忆';
+    freehandMemoryButton.title = '查看 Personal Memory：它眼中的你';
+    const open = Boolean(memoryPanel && !memoryPanel.hidden);
+    freehandMemoryButton.classList.toggle('memory-open', open);
+    freehandMemoryButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  if (memoryPanelMeta) {
+    memoryPanelMeta.textContent = !personalMemoryEnabled
+      ? 'Personal Memory 已关闭'
+      : (personalObservationEnabled ? 'L2 · 观察中' : '它眼中的你');
+  }
+}
+
+function renderMemoryRecentObservations() {
+  if (!memoryRecentList) return;
+  memoryRecentList.textContent = '';
+  const entries = Array.isArray(personalObservations) ? personalObservations : [];
+  if (memoryRecentSummary) {
+    memoryRecentSummary.textContent = `最近观察（${entries.length}${personalObservationEnabled ? ' · 观察中' : ''}）`;
+  }
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'memory-recent-empty';
+    empty.textContent = personalObservationEnabled
+      ? '还没有观察记录。浏览一会儿再回来。'
+      : '观察未开启。可在设置页开启“常驻观察”。';
+    memoryRecentList.appendChild(empty);
+    return;
+  }
+  const sorted = entries.slice().sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0)).slice(0, 20);
+  for (const observation of sorted) {
+    const row = document.createElement('div');
+    row.className = 'memory-recent-item';
+    const time = document.createElement('span');
+    time.className = 'memory-recent-time';
+    time.textContent = personalMemoryApi.timeText(observation.ts);
+    const title = document.createElement('span');
+    title.className = 'memory-recent-title';
+    title.textContent = observation.title || observation.url || observation.origin || '';
+    title.title = observation.url || '';
+    const meta = document.createElement('span');
+    meta.className = 'memory-recent-meta';
+    meta.textContent = `${personalMemoryApi.durationText(observation.dwellSec)} · ${observation.origin || ''}`;
+    row.appendChild(time);
+    row.appendChild(title);
+    row.appendChild(meta);
+    memoryRecentList.appendChild(row);
+  }
+}
+
+function renderPersonalCuratorStatus() {
+  if (memoryObserverStatus) {
+    memoryObserverStatus.textContent = personalObservationEnabled
+      ? `观察：开 · 本地 ${personalObservations.length} 条`
+      : `观察：关 · 本地 ${personalObservations.length} 条`;
+  }
+  if (memoryCuratorStatus) {
+    let status = '';
+    if (!personalMemoryEnabled) {
+      status = 'Personal Memory 已关闭（设置页可开启）。';
+    } else if (memoryCuratorBusy) {
+      status = '正在整理观察…';
+    } else if (personalCurator.lastError) {
+      status = `上次整理失败：${personalCurator.lastError}`;
+    } else if (personalCurator.lastRunAt) {
+      status = `上次整理：${memoryTimeText(personalCurator.lastRunAt)} · ${personalCurator.lastObservationCount} 条观察`;
+      if (personalCurator.lastChange) status += `\n${personalCurator.lastChange}`;
+    } else if (personalObservationEnabled) {
+      status = '还没有整理过。每天最多整理一次。';
+    } else {
+      status = '观察关闭。打开设置页的“常驻观察”后，每天整理一次。';
+    }
+    memoryCuratorStatus.textContent = status;
+  }
+  if (memoryCurateButton) {
+    memoryCurateButton.disabled = memoryCuratorBusy || !personalObservations.length;
+  }
+  if (memoryClearObservationsButton) {
+    memoryClearObservationsButton.disabled = memoryCuratorBusy || !personalObservations.length;
+  }
+  if (memoryClearProfileButton) {
+    memoryClearProfileButton.disabled = !personalMemory.profile;
+  }
+}
+
+function renderPersonalMemoryUi() {
+  if (memoryPanel && !memoryPanel.hidden) {
+    if (memoryProfileInput && !memoryProfileDirty && memoryProfileInput.value !== personalMemory.profile) {
+      memoryProfileInput.value = personalMemory.profile;
+    }
+    if (memoryProfileInput) updateMemoryProfileCount();
+    if (memoryProfileUpdated) {
+      const sourceLabels = { user: '你编辑', model: 'FreeHand 更新', curator: '观察整理' };
+      const source = sourceLabels[personalMemory.updatedBy] || '尚未写入';
+      const when = memoryTimeText(personalMemory.updatedAt);
+      memoryProfileUpdated.textContent = when ? `${source} · ${when}` : source;
+    }
+    renderMemoryRecentObservations();
+  }
+  renderPersonalCuratorStatus();
+  setPersonalMemoryUi();
+}
+
+function savePersonalMemoryState() {
+  if (!isExtensionContextValid()) return Promise.resolve();
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ personalMemory }, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  });
+}
+
+function sendPersonalCuratorRequest() {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ action: 'personal-memory-curate' }, (response) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+        } else {
+          resolve(response || { ok: false, error: '后台没有响应' });
+        }
+      });
+    } catch (error) {
+      resolve({ ok: false, error: error && error.message ? error.message : String(error) });
+    }
+  });
+}
+
+function refreshPersonalMemoryFromStorage() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['personalMemory', 'personalObservations', 'personalCurator'], (result) => {
+      personalMemory = personalMemoryApi.normalizePersonalMemory(result.personalMemory);
+      personalObservations = personalMemoryApi.trimObservations(result.personalObservations, Date.now());
+      personalCurator = normalizeCuratorUiState(result.personalCurator);
+      renderPersonalMemoryUi();
+      resolve();
+    });
+  });
+}
+
+async function saveMemoryProfileFromInput() {
+  if (!memoryProfileInput || !personalMemoryApi) return;
+  const profile = personalMemoryApi.normalizeProfile(memoryProfileInput.value);
+  personalMemory = { version: 1, profile: profile, updatedAt: Date.now(), updatedBy: 'user' };
+  memoryProfileDirty = false;
+  if (memoryProfileInput.value !== profile) memoryProfileInput.value = profile;
+  await savePersonalMemoryState();
+  if (memoryProfileStatus) memoryProfileStatus.textContent = '已保存';
+  renderPersonalMemoryUi();
+}
+
+async function clearMemoryProfile() {
+  if (!personalMemory.profile) return;
+  if (!confirm('清空 Personal Memory 画像？观察记录不会被清除。')) return;
+  personalMemory = { version: 1, profile: '', updatedAt: Date.now(), updatedBy: 'user' };
+  memoryProfileDirty = false;
+  if (memoryProfileInput) memoryProfileInput.value = '';
+  await savePersonalMemoryState();
+  if (memoryProfileStatus) memoryProfileStatus.textContent = '画像已清空';
+  renderPersonalMemoryUi();
+}
+
+async function requestPersonalCurator() {
+  if (memoryCuratorBusy) return;
+  memoryCuratorBusy = true;
+  renderPersonalCuratorStatus();
+  if (memoryProfileStatus) memoryProfileStatus.textContent = '正在整理观察…';
+  const result = await sendPersonalCuratorRequest();
+  memoryCuratorBusy = false;
+  if (memoryProfileStatus) {
+    if (result.ok) {
+      memoryProfileStatus.textContent = '已整理并更新 Personal Memory';
+    } else if (result.skipped) {
+      memoryProfileStatus.textContent = result.error || '暂时不用整理';
+    } else {
+      memoryProfileStatus.textContent = `整理失败：${result.error || '未知错误'}`;
+    }
+  }
+  await refreshPersonalMemoryFromStorage();
+}
+
+async function clearPersonalObservations() {
+  if (!personalObservations.length) return;
+  if (!confirm(`清除 ${personalObservations.length} 条观察记录？Personal Memory 画像不会被清除。`)) return;
+  personalObservations = [];
+  await new Promise((resolve) => {
+    chrome.storage.local.set({ personalObservations: [] }, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  });
+  if (memoryProfileStatus) memoryProfileStatus.textContent = '观察记录已清除';
+  renderPersonalMemoryUi();
+}
+
+if (freehandMemoryButton && memoryPanel) {
+  freehandMemoryButton.addEventListener('click', () => {
+    memoryPanel.hidden = !memoryPanel.hidden;
+    if (!memoryPanel.hidden) {
+      memoryProfileDirty = false;
+      if (memoryProfileInput) memoryProfileInput.value = personalMemory.profile;
+      if (memoryProfileStatus) memoryProfileStatus.textContent = '';
+      renderPersonalMemoryUi();
+    } else {
+      setPersonalMemoryUi();
+    }
+  });
+}
+
+if (memoryCloseButton) {
+  memoryCloseButton.addEventListener('click', () => {
+    if (memoryPanel) memoryPanel.hidden = true;
+    setPersonalMemoryUi();
+  });
+}
+
+if (memoryProfileInput) {
+  memoryProfileInput.addEventListener('input', () => {
+    memoryProfileDirty = true;
+    updateMemoryProfileCount();
+  });
+}
+
+if (memorySaveButton) {
+  memorySaveButton.addEventListener('click', () => { void saveMemoryProfileFromInput(); });
+}
+
+if (memoryClearProfileButton) {
+  memoryClearProfileButton.addEventListener('click', () => { void clearMemoryProfile(); });
+}
+
+if (memoryCurateButton) {
+  memoryCurateButton.addEventListener('click', () => { void requestPersonalCurator(); });
+}
+
+if (memoryClearObservationsButton) {
+  memoryClearObservationsButton.addEventListener('click', () => { void clearPersonalObservations(); });
 }
 
 if (freehandCdpButton) {
@@ -409,7 +781,10 @@ function loadChats() {
     }
   });
 
-  chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate'], (result) => {
+  chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate', 'personalMemory', 'personalObservations', 'personalCurator'], async (result) => {
+    personalMemory = personalMemoryApi.normalizePersonalMemory(result.personalMemory);
+    personalObservations = personalMemoryApi.trimObservations(result.personalObservations, Date.now());
+    personalCurator = normalizeCuratorUiState(result.personalCurator);
     if (result.chats && result.chats.length > 0) {
       chats = result.chats;
       // 只有当存储的标签页ID与当前标签页ID匹配时，才使用存储的currentChatId
@@ -441,8 +816,10 @@ function loadChats() {
     } else {
       createNewChat();
     }
+    await reconcileInterruptedFreehandRuns();
     updateChatList();
     switchToChat(currentChatId);
+    renderPersonalMemoryUi();
 
     // 消费待翻译文本（面板首次打开时；面板已打开时由 storage.onChanged 处理）
     const pending = result.pendingTranslate;
@@ -929,7 +1306,8 @@ async function updateStatus(chatId, content, status, type = 'info') {
 // ---- API 协议适配（DeepSeek OpenAI 兼容端点 / Anthropic 兼容端点）----
 // Anthropic 兼容端点（api.deepseek.com/anthropic）支持服务端联网搜索：
 // web_search 工具由 DeepSeek 服务端执行，产生额外模型与搜索费用
-function buildApiRequest(apiSettings, apiKey, messageHistory) {
+function buildApiRequest(apiSettings, apiKey, messageHistory, personalPrompt) {
+  const extraSystem = typeof personalPrompt === 'string' ? personalPrompt.trim() : '';
   if (apiSettings.apiProtocol === 'anthropic') {
     const body = {
       model: apiSettings.apiModel || 'deepseek-flash',
@@ -937,6 +1315,7 @@ function buildApiRequest(apiSettings, apiKey, messageHistory) {
       messages: messageHistory,
       stream: true
     };
+    if (extraSystem) body.system = extraSystem;
     if (apiSettings.webSearchEnabled) {
       body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }];
     }
@@ -959,7 +1338,7 @@ function buildApiRequest(apiSettings, apiKey, messageHistory) {
     },
     body: {
       model: apiSettings.apiModel || 'deepseek-chat',
-      messages: messageHistory,
+      messages: extraSystem ? [{ role: 'system', content: extraSystem }, ...messageHistory] : messageHistory,
       stream: true,
       temperature: 0.7,
       max_tokens: 6400
@@ -1022,6 +1401,18 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
 
   const assistantMessage = messages[messages.length - 1];
   assistantMessage.freehandSteps = [];
+  // 运行期间在 storage.session 写心跳：另一侧边栏实例读到这条 info 状态时，
+  // 能据此知道本实例还活着；没有心跳的 info / running 状态会被判为残留。
+  const myRunKey = freehandRunKey();
+  const writeRunHeartbeat = () => {
+    try {
+      chrome.storage.session.set({
+        [myRunKey]: { chatId: chatId, messageTimestamp: assistantMessage.timestamp, at: Date.now() }
+      }, () => { void chrome.runtime.lastError; });
+    } catch (error) { /* storage.session 不可用时忽略 */ }
+  };
+  writeRunHeartbeat();
+  const runHeartbeatTimer = setInterval(writeRunHeartbeat, FREEHAND_RUN_HEARTBEAT_MS);
   currentController = new AbortController();
   const signal = currentController.signal;
   let autoApproveTurn = false;
@@ -1058,6 +1449,29 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
         },
         isCdpEnabled: () => freehandCdpEnabled
       }),
+      personalMemoryEnabled: personalMemoryEnabled,
+      personalProfile: personalMemory.profile,
+      executeMemory: personalMemoryEnabled ? (args) => {
+        const raw = String(args && args.content != null ? args.content : '').trim();
+        if (!raw) {
+          const message = 'memory.content 不能为空；请传入完整的 Personal Memory 文本。';
+          return { state: 'error', summary: message, output: JSON.stringify({ error: message }) };
+        }
+        const limit = personalMemoryApi.PROFILE_MAX_CHARS;
+        if (raw.length > limit) {
+          const message = `memory.content 超过 ${limit} 字符上限；请压缩后传入完整文本。`;
+          return { state: 'error', summary: message, output: JSON.stringify({ error: message }) };
+        }
+        personalMemory = { version: 1, profile: raw, updatedAt: Date.now(), updatedBy: 'model' };
+        memoryProfileDirty = false;
+        void savePersonalMemoryState();
+        renderPersonalMemoryUi();
+        return {
+          state: 'done',
+          summary: `更新 Personal Memory（${raw.length} 字符）`,
+          output: JSON.stringify({ ok: true, chars: raw.length })
+        };
+      } : undefined,
       onText: (delta, allText) => {
         streamedText = allText;
         void updateStreamContent(chatId, streamedText);
@@ -1144,6 +1558,10 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       aborted ? '用户取消了对话' : (error && error.message ? error.message : String(error)),
       aborted ? 'warning' : 'error');
   } finally {
+    clearInterval(runHeartbeatTimer);
+    try {
+      chrome.storage.session.remove(myRunKey, () => { void chrome.runtime.lastError; });
+    } catch (error) { /* ignore */ }
     if (currentController && currentController.signal === signal) currentController = null;
     refreshStepsUi();
     await saveChats();
@@ -1229,7 +1647,10 @@ async function sendMessage() {
       console.log('WebCopilot: 正在连接服务器...');
       await updateStatus(currentChatId, currentMessage, `正在连接服务器...（第 ${retryCount + 1} 次尝试）`);
       
-      const apiRequest = buildApiRequest(apiSettings, apiKey, messageHistory);
+      const personalPrompt = personalMemoryEnabled && personalMemory.profile
+        ? personalMemoryApi.buildProfilePrompt(personalMemory.profile)
+        : '';
+      const apiRequest = buildApiRequest(apiSettings, apiKey, messageHistory, personalPrompt);
       const response = await fetch(apiRequest.url, {
         method: 'POST',
         headers: apiRequest.headers,
@@ -1437,6 +1858,20 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
         updateChatList();
       }
     }
+
+    // Personal Memory / L2 观察日志 / curator 状态（background 或另一个侧边栏更新）
+    if (changes.personalMemory) {
+      personalMemory = personalMemoryApi.normalizePersonalMemory(changes.personalMemory.newValue);
+      renderPersonalMemoryUi();
+    }
+    if (changes.personalObservations) {
+      personalObservations = personalMemoryApi.trimObservations(changes.personalObservations.newValue, Date.now());
+      renderPersonalMemoryUi();
+    }
+    if (changes.personalCurator) {
+      personalCurator = normalizeCuratorUiState(changes.personalCurator.newValue);
+      renderPersonalCuratorStatus();
+    }
   }
 
   // 设置页或另一个侧边栏切换了 FreeHand
@@ -1457,6 +1892,14 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     freehandMaxSteps = Number.isInteger(steps) && steps >= 1 && steps <= 1000
       ? steps
       : (freeHandApi && freeHandApi.MAX_STEPS) || 24;
+  }
+  if (namespace === 'sync' && changes.personalMemoryEnabled) {
+    personalMemoryEnabled = changes.personalMemoryEnabled.newValue !== false;
+    renderPersonalMemoryUi();
+  }
+  if (namespace === 'sync' && changes.personalObservationEnabled) {
+    personalObservationEnabled = Boolean(changes.personalObservationEnabled.newValue);
+    renderPersonalMemoryUi();
   }
 });
 
@@ -1583,9 +2026,12 @@ document.head.appendChild(style);
 
 // 初始化
 setFreehandUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps'], (result) => {
+setPersonalMemoryUi();
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
+  personalMemoryEnabled = result.personalMemoryEnabled !== false;
+  personalObservationEnabled = Boolean(result.personalObservationEnabled);
   const savedMaxSteps = Number(result.freehandMaxSteps);
   freehandMaxSteps = Number.isInteger(savedMaxSteps) && savedMaxSteps >= 1 && savedMaxSteps <= 1000
     ? savedMaxSteps
@@ -1593,5 +2039,6 @@ chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoA
   setFreehandUi();
   setFreehandCdpUi(freehandCdpEnabled);
   setFreehandAutoApproveUi(Boolean(result.freehandAutoApprove));
+  renderPersonalMemoryUi();
 });
 loadChats();

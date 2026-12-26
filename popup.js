@@ -10,6 +10,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const webSearchCheckbox = document.getElementById('webSearchEnabled');
   const freehandCheckbox = document.getElementById('freehandEnabled');
   const freehandAutoApproveCheckbox = document.getElementById('freehandAutoApprove');
+  const personalMemoryCheckbox = document.getElementById('personalMemoryEnabled');
+  const personalObservationCheckbox = document.getElementById('personalObservationEnabled');
   const freehandMaxStepsInput = document.getElementById('freehandMaxSteps');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
@@ -98,7 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
     }
@@ -112,6 +114,8 @@ document.addEventListener('DOMContentLoaded', () => {
     webSearchCheckbox.checked = Boolean(result.webSearchEnabled);
     freehandCheckbox.checked = Boolean(result.freehandEnabled);
     if (freehandAutoApproveCheckbox) freehandAutoApproveCheckbox.checked = Boolean(result.freehandAutoApprove);
+    if (personalMemoryCheckbox) personalMemoryCheckbox.checked = result.personalMemoryEnabled !== false;
+    if (personalObservationCheckbox) personalObservationCheckbox.checked = Boolean(result.personalObservationEnabled);
     if (freehandMaxStepsInput) {
       freehandMaxStepsInput.value = String(normalizeFreehandMaxSteps(result.freehandMaxSteps));
     }
@@ -199,6 +203,8 @@ document.addEventListener('DOMContentLoaded', () => {
           webSearchEnabled: apiProtocolSelect.value === 'anthropic' && webSearchCheckbox.checked,
           freehandEnabled: freehandCheckbox.checked,
           freehandAutoApprove: Boolean(freehandAutoApproveCheckbox && freehandAutoApproveCheckbox.checked),
+          personalMemoryEnabled: Boolean(personalMemoryCheckbox && personalMemoryCheckbox.checked),
+          personalObservationEnabled: Boolean(personalObservationCheckbox && personalObservationCheckbox.checked),
           freehandMaxSteps: maxStepsValue
         }, () => {
           if (chrome.runtime.lastError) {

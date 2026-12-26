@@ -107,6 +107,33 @@
         </div>
         <p class="hint">FreeHand 仅使用 DeepSeek Chat Completions 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
       </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title">
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+            </span>
+            <h2>Personal Memory</h2>
+          </div>
+          <span class="card-tag accent">L2 · 个性化</span>
+        </div>
+        <label class="toggle-row" for="personalMemoryEnabled">
+          <input type="checkbox" id="personalMemoryEnabled" checked>
+          <span class="toggle-copy">
+            <span class="toggle-title">个性化记忆</span>
+            <span class="toggle-desc">一份常驻普通聊天与 FreeHand 的“关于你”的画像。可在侧栏「记忆」里查看、编辑或清空；关闭后不再注入 prompt，也不再提供 memory 更新工具。</span>
+          </span>
+        </label>
+        <label class="toggle-row" for="personalObservationEnabled">
+          <input type="checkbox" id="personalObservationEnabled">
+          <span class="toggle-copy">
+            <span class="toggle-title">常驻观察 · L2 实验（默认关闭）</span>
+            <span class="toggle-desc">开启后在本机记录你访问的网站标题、地址（去掉参数与 hash）和停留时长；每天最多一次由模型把观察摘要整理进画像。不读取页面正文、表单或截图；7 天过期，可随时在「记忆」里清除。</span>
+          </span>
+        </label>
+        <p class="hint">观察记录只保存在本机；整理时会把观察摘要与当前画像发送给 DeepSeek API。开启观察后扩展图标会显示一个小圆点。</p>
+      </section>
     </main>
 
     <div class="actions">

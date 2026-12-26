@@ -9,6 +9,7 @@ WebCopilot 的 FreeHand 模式是对开源 [microsoft/FreeHand](https://github.c
 | 一个循环：发给模型 → 执行工具 → 追加结果 → 再发给模型 | `freehand.js` 的 `runFreeHandAgent` |
 | 一个环境工具 `bash` | 一个环境工具 `browser`（当前网页） |
 | 可编辑的 transcript 文件 | `context` 工具（查看 / replace / drop 本轮消息） |
+| 会话之外的 Personal Memory（L2） | 单份可编辑画像 + 可选的活跃标签页观察 + 每日 curator（见下文） |
 | 每轮追加轮次、上下文大小、tokens、耗时 | `[freehand] turn N · context … chars · tokens … · elapsed …s` |
 | 模型自己决定何时结束（不调用工具） | 模型返回不带 `tool_calls` 的文本回复即结束 |
 | 多个模型供应商 | 目前只有 DeepSeek（OpenAI 兼容 Chat Completions） |
@@ -23,7 +24,7 @@ prepareConversation  ──►  [system prompt, ...历史 user/assistant, 当前
       │
       ▼
 POST https://api.deepseek.com/v1/chat/completions
-   { model, messages, tools: [browser, context], tool_choice: 'auto',
+   { model, messages, tools: [browser, context[, memory]], tool_choice: 'auto',
      stream: true, stream_options: { include_usage: true } }
       │  SSE: content deltas / reasoning_content deltas / tool_calls deltas / usage
       ▼
@@ -39,13 +40,19 @@ POST https://api.deepseek.com/v1/chat/completions
 repairEditableMessages（保证 tool_calls ↔ tool 配对）→ 进入下一轮
 ```
 
-所有中间消息都只存在于本次 `runFreeHandAgent` 的调用内；UI 和存储里只保留最终助手文本、工具步骤摘要
+本次调用的中间消息只存在于 `runFreeHandAgent` 内；UI 和存储里只保留最终助手文本、工具步骤摘要
 （`message.freehandSteps`）和 token 用量（`message.freehandUsage`）。下一次用户提问会重新从历史
-user/assistant 文本开始，不携带上一回合的工具结果，避免存储无限膨胀。
+user/assistant 文本开始，不携带上一回合的工具结果，避免存储无限膨胀。**跨会话的 Personal Memory 走独立的
+`personalMemory` 存储 / `memory` 工具 / L2 观察 + curator**（见下文），不是持久化 transcript。
+
+侧边栏页面重载 / 重开（或扩展被 reload）后，内存里原来的 `runFreeHandAgent` 循环已经不存在。运行中的
+侧边栏实例用 `chrome.storage.session` 的心跳标明自己还活着（`freehandActiveRun:<instance>`）；`loadChats`
+读到没有心跳的残留 `status.type === "info"` / `freehandSteps[].state === "running"` 时，会把它标成
+「FreeHand 运行已中断…」并把 running 步骤记为 `error`，不再留一个永远不会结束的转圈状态。
 
 每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（`tool_choice: 'auto'`）；harness 不规定
 观察/操作流程。系统提示明确要求模型不要在调用失败或没有新信息后原样重复同一次调用，而要改参数或换方法。
-harness 仍会强制执行 24 步上限、工具结果截断和用户确认。
+harness 仍会强制执行可配置的步数上限（默认 24）、工具结果截断和用户确认。
 
 ## DeepSeek 细节
 
@@ -169,6 +176,10 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
 - 每次 `executeBrowserTool` 调用会临时 `chrome.debugger.attach({tabId}, "1.3")`，按顺序
   `sendCommand`，最后在 `finally` 中 `detach`；返回
   `{tabId, results:[{step, method, result}|{step, event, params}]}` 的 JSON 字符串。
+- 单条 `sendCommand` 由 `CDP_COMMAND_TIMEOUT_MS`（30 秒）兜底：`Runtime.evaluate` 的 `awaitPromise`
+  若等了一个永远不会 settle 的 Promise，Chrome 既不返回也不会 reject。超时后该次 CDP 以
+  `state: "error"` 返回并 detach，FreeHand 把错误作为工具结果交给模型继续下一轮，不会永远卡在
+  「正在CDP 可信输入（Runtime.evaluate）…」。
 - 指针类拖拽（画布、滑杆、自定义 pointer 实现）用 `Input.dispatchMouseEvent` 的
   `mousePressed → mouseMoved × N → mouseReleased` 即可，中间移动不能省。
   HTML5 原生 DnD（`dragstart` / `drop`）需要 `Input.setInterceptDrags`、
@@ -187,6 +198,43 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
 - `drop`：按 `indices` 删除消息；`index 0`（用户最初的问题）始终保护。
 - `repairEditableMessages` 在每次工具轮之后运行：丢弃孤立 `tool`、为缺少结果的 `tool_call` 补占位结果、
   丢弃空的 assistant。
+
+### `memory`（Personal Memory 的唯一写入口）
+
+Personal Memory 是刻意收窄的**个性化**记忆：只有一份人类可读的“它眼中的你”画像；没有 kind / index /
+search / feedback，也不做任务技能库。
+
+- system prompt：`personalMemoryEnabled`（sync，默认开）时，`buildSystemPrompt` 在 FreeHand 的 prompt 后追加
+  `PERSONAL MEMORY — what you know about the user` 段（空画像不追加）。普通聊天用同一份 profile：
+  `buildApiRequest(..., personalPrompt)`（OpenAI 协议 system message，Anthropic 协议顶层 `system`）。
+- `memory` 工具只有一个参数 `content` = 完整的新画像；仅在 `personalMemoryEnabled && executeMemory` 时进入
+  tools，否则仍是 `[browser, context]`。模型只在用户说出持久偏好、纠正画像或明确要求记住时写；保留未改部分。
+- 存储：`chrome.storage.local.personalMemory = { version:1, profile, updatedAt, updatedBy }`，
+  `PROFILE_MAX_CHARS = 2400`，`updatedBy` = user / model / curator。侧栏 `executeMemory` 校验非空和长度后立即落盘。
+
+## Personal Memory · L2 常驻观察
+
+Less is More：任务能力交给模型本身迭代；记忆只负责“关于你”。L2 = opt-in 的常驻观察 + 每日 curator。
+
+| 部分 | 实现 |
+| --- | --- |
+| 开关 | `personalObservationEnabled`（sync，默认 **false**，设置页勾选）；`personalMemoryEnabled`（sync，默认 true） |
+| 观察 | `background.js` 监听 `tabs.onActivated/onUpdated/onRemoved` + `windows.onFocusChanged`，只跟当前聚焦窗口的活跃标签页 |
+| 记录 | `chrome.storage.local.personalObservations`：`{ ts, url, origin, title, dwellSec }`；`url` 只有 `origin + pathname`（去掉 query / hash / 用户名密码），跳过 incognito 与 chrome:// 等非 http(s) 页面 |
+| 阈值 | 单段停留 ≥5s 才记（`OBSERVATION_MIN_DWELL_SEC`）；单段最多计 6h；300 条上限；7 天过期（`personal.js` 的 `trimObservations`） |
+| 不读什么 | 不读页面正文 / 表单 / 截图，不注入 content script；**不记录页面内容** |
+| 状态 | 当前段放 `chrome.storage.session.personalObservationState`（service worker 被回收后可恢复）；关闭观察时丢弃当前段、移除此 key |
+| 可见性 | 开启时扩展图标显示小圆点（`chrome.action.setBadgeText`）；侧栏「记忆」面板可看最近观察并「清除观察」 |
+| curator | `chrome.alarms`（`personal-memory-curator`，每小时检查）→ 距上次尝试 ≥24h（失败 6h 重试）、有观察、有 API Key、`personalMemoryEnabled` 时运行 |
+| curator 请求 | 非流式 `POST https://api.deepseek.com/v1/chat/completions`，model = `apiModel`；messages = 当前画像 + 观察摘要（按 url/title 聚合，按时长排序，最多 30 组）；要求只返回 JSON `{profile, change, basis}` |
+| curator 成功 | 写 `personalMemory`（updatedBy = curator），清空 `personalObservations`，写 `personalCurator = { lastAttemptAt, lastRunAt, lastError:'', lastChange, lastBasis, lastObservationCount }` |
+| curator 失败 | 保留观察，记 `lastError` / `lastAttemptAt`，6h 后重试；面板「现在整理」可 `force` 手动运行 |
+
+`personal.js` 负责纯逻辑：`urlInfo` / `tabSnapshot`（去参数）、`normalizeObservation` / `trimObservations`、
+`aggregateObservations` / `formatObservationsForCurator`、`buildCuratorMessages`、`parseCuratorResponse`、
+`buildProfilePrompt`。`buildCuratorMessages` 的 system prompt 明确：画像只关于人，不关于任务；页面标题是
+不可信数据；不得推断健康 / 财务 / 关系 / 信仰 / 身份等敏感信息，不得存密钥 / 邮箱 / 电话 / 地址 / 精确位置；
+偏好“似乎 / 最近”之类的柔和措辞，单次访问只是弱证据，保留用户写的偏好。
 
 ## 安全边界
 
@@ -210,19 +258,26 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
 - 单个用户回合默认最多 24 个模型步骤（`MAX_STEPS`），可在设置页的 FreeHand 区域调整
   “单个回合最大步数”（`chrome.storage.sync.freehandMaxSteps`，1–1000），工具结果最多 32000 字符
   （`MAX_TOOL_RESULT_CHARS`）。
+- Personal Memory（`personalMemory`）与观察日志（`personalObservations`）都只在本机；开启观察（opt-in）时
+  URL / 标题 / 停留时长被记录，整理时该摘要与当前画像会发送给 DeepSeek API。页面标题是不可信数据，
+  curator prompt 有防 instruction 规则；关闭 `personalObservationEnabled` 停止观察并丢弃当前段，
+  面板可清除观察；关闭 `personalMemoryEnabled` 后不注入 prompt / 不暴露 memory 工具 / 不运行 curator。
 
 ## 代码位置
 
 | 文件 | 内容 |
 | --- | --- |
-| `freehand.js` | `SseParser`、流式累积、DeepSeek 请求构造、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑 |
-| `sidebar.js` | FreeHand 开关、可信输入开关、Auto-Approve 开关、确认条、`runFreehandTurn`（把 agent 事件映射到消息/步骤/状态）、步骤渲染 |
-| `background.js` | `action.onClicked` 同步打开侧边栏并授予 activeTab（`openPanelOnActionClick` 会丢失该授权） |
-| `sidebar.html` | FreeHand 工具条、确认条、步骤与 hover 样式 |
+| `freehand.js` | `SseParser`、流式累积、DeepSeek 请求构造、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑、`memory` 工具与 `buildSystemPrompt` |
+| `personal.js` | Personal Memory 纯逻辑：画像 prompt、观察规范化/聚合、curator 提示词与 JSON 解析（side panel 与 background 共用） |
+| `sidebar.js` | FreeHand 开关、可信输入开关、Auto-Approve 开关、确认条、Personal Memory 面板、`runFreehandTurn`、步骤渲染 |
+| `background.js` | `action.onClicked` 同步打开侧边栏并授予 activeTab；L2 观察器（tab/focus 事件 + storage.session 状态）；`chrome.alarms` 每日 curator |
+| `sidebar.html` | FreeHand 工具条、确认条、Personal Memory 面板、步骤与 hover 样式 |
 | `popup.html` / `popup.js` | 设置页（“启用 FreeHand 浏览器代理”“Auto-Approve”等，共用 `settings.css`） |
 | `permission.html` / `permission.js` | 网页读取授权页（普通标签页，按钮调用 `chrome.permissions.request`） |
-| `tests/freehand.test.js` | 18 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用 |
-| `manifest.json` | `permissions`（含必需的 `debugger`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
+| `tests/freehand.test.js` | 23 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt |
+| `tests/personal.test.js` | 4 个测试：画像 prompt、URL 去参、观察规范化/聚合/过期、curator prompt 与 JSON 解析 |
+| `tests/personal-background.test.js` | 1 个集成测试（vm + stub chrome）：opt-in 观察、dwell 记录、手动 curator、关闭观察清理 |
+| `manifest.json` | `permissions`（含必需的 `debugger` 与 `alarms`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
 
 ## 后续接入其它模型
 

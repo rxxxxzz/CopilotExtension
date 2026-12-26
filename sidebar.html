@@ -663,8 +663,115 @@
       0%, 100% { opacity: 0.35; }
       50% { opacity: 1; }
     }
+
+    /* ---- Personal Memory · L2 常驻观察与每日整理 ---- */
+    .freehand-toggle.memory-open {
+      border-color: var(--accent-color);
+      color: var(--accent-color);
+    }
+
+    .memory-panel {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      bottom: 10px;
+      width: min(460px, calc(100vw - 20px));
+      z-index: 500;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      box-sizing: border-box;
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      box-shadow: 0 10px 30px var(--shadow-color);
+      font-size: 13px;
+      overflow-y: auto;
+    }
+
+    .memory-panel[hidden] { display: none; }
+    .memory-panel-head { display: flex; align-items: center; gap: 8px; }
+    .memory-panel-title { font-weight: 700; font-size: 14px; }
+    .memory-panel-count { flex: 1; color: var(--text-secondary); font-size: 12px; }
+    .memory-panel-close {
+      border: none;
+      background: none;
+      color: var(--text-secondary);
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0 4px;
+    }
+    .memory-panel-hint,
+    .memory-panel-footnote {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .memory-profile-input {
+      width: 100%;
+      min-height: 210px;
+      box-sizing: border-box;
+      padding: 10px;
+      resize: vertical;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .memory-profile-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--text-secondary);
+      font-size: 11px;
+    }
+    .memory-panel-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .memory-panel-actions button,
+    .memory-observer-head button {
+      padding: 4px 10px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .memory-panel-actions button:hover,
+    .memory-observer-head button:hover { border-color: var(--accent-color); color: var(--accent-color); }
+    .memory-panel-actions button.memory-primary {
+      background: var(--accent-color);
+      border-color: var(--accent-color);
+      color: var(--bg-secondary);
+    }
+    .memory-profile-status { color: var(--text-secondary); font-size: 11px; }
+    .memory-observer {
+      margin-top: 4px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .memory-observer-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+    .memory-observer-head > span { flex: 1; min-width: 90px; color: var(--text-secondary); }
+    .memory-curator-status { color: var(--text-secondary); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+    .memory-recent summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+    .memory-recent-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+    .memory-recent-item { display: flex; gap: 6px; align-items: baseline; line-height: 1.4; }
+    .memory-recent-time { flex-shrink: 0; font-family: monospace; opacity: 0.8; }
+    .memory-recent-title { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+    .memory-recent-meta { flex-shrink: 0; opacity: 0.8; }
+    .memory-recent-empty { color: var(--text-secondary); font-size: 11px; }
   </style>
   <script src="markdown.js"></script>
+  <script src="personal.js"></script>
   <script src="freehand.js"></script>
 </head>
 <body>
@@ -692,8 +799,42 @@
                 title="可信输入（CDP）：让 FreeHand 用真实鼠标键盘事件操作网页（可选）">可信输入 · 关</button>
         <button id="freehandAutoApproveButton" class="freehand-toggle auto-approve" aria-pressed="false"
                 title="点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认">自动允许 · 关</button>
+        <button id="freehandMemoryButton" class="freehand-toggle"
+                title="查看 Personal Memory：它眼中的你" aria-expanded="false">记忆</button>
         <span class="freehand-hint" id="freehandHint">未开启：纯聊天</span>
       </div>
+      <section class="memory-panel" id="memoryPanel" aria-label="Personal Memory" hidden>
+        <div class="memory-panel-head">
+          <span class="memory-panel-title">Personal Memory</span>
+          <span class="memory-panel-count" id="memoryPanelMeta">它眼中的你</span>
+          <button type="button" class="memory-panel-close" id="memoryCloseButton" title="关闭 Personal Memory" aria-label="关闭 Personal Memory">×</button>
+        </div>
+        <p class="memory-panel-hint">一份常驻每个对话的“关于你”。可以直接改；FreeHand 也能在你分享持久偏好时用 memory 工具更新。</p>
+        <textarea id="memoryProfileInput" class="memory-profile-input" maxlength="2400"
+          placeholder="它还不认识你。可以写：怎么称呼你、交流偏好、边界、最近在意的事。"></textarea>
+        <div class="memory-profile-meta">
+          <span id="memoryProfileCount">0 / 2400</span>
+          <span id="memoryProfileUpdated"></span>
+        </div>
+        <div class="memory-panel-actions">
+          <button type="button" id="memorySaveButton" class="memory-primary">保存</button>
+          <button type="button" id="memoryClearProfileButton">清空画像</button>
+          <span class="memory-profile-status" id="memoryProfileStatus"></span>
+        </div>
+        <div class="memory-observer">
+          <div class="memory-observer-head">
+            <span id="memoryObserverStatus">观察：关</span>
+            <button type="button" id="memoryCurateButton">现在整理</button>
+            <button type="button" id="memoryClearObservationsButton">清除观察</button>
+          </div>
+          <div class="memory-curator-status" id="memoryCuratorStatus"></div>
+          <details class="memory-recent" id="memoryRecentDetails">
+            <summary id="memoryRecentSummary">最近观察</summary>
+            <div class="memory-recent-list" id="memoryRecentList"></div>
+          </details>
+        </div>
+        <p class="memory-panel-footnote">观察只记录标题、地址（去掉参数和 hash）与停留时间，不读页面正文或截图；只在本机保存，7 天过期。观察开关在设置页。</p>
+      </section>
       <div class="input-container">
         <textarea id="userInput" placeholder="输入消息..." rows="1"></textarea>
         <button id="sendButton">发送</button>

@@ -8,6 +8,7 @@
 
 - 🚀 快速访问：点击扩展图标即打开 Chrome 原生侧边栏，任何页面均可用（包括 Chrome 主页与 chrome:// 页面）
 - 🖐 FreeHand 浏览器代理（实验）：按开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的极简 agent harness 设计原生实现——默认用 **DOM + ARIA snapshot + ref** 读写页面（不调用 debugger），也可读取当前网页、选中文本、标签页，并按需查找/滚动/打开/切换/点击；集成 `chrome.debugger` 的通用 `cdp` 可信输入通道（真实鼠标/键盘事件、拖拽；`debugger` 是安装必需权限，侧边栏一键开关）；还可自行改写上下文
+- 🧠 Personal Memory · L2（实验）：一份常驻对话的“它眼中的你”（单一画像，Less is More）。可在侧栏「记忆」查看 / 编辑 / 清空；可选开启**常驻观察**——后台只在本机记录访问的网站标题、地址（去参数）和停留时长，每天最多一次由模型 curator 把观察摘要整理进画像。观察默认关闭，数据只在本机
 - 🌐 可选 Anthropic 协议端点与联网搜索：基于 DeepSeek 官方 Anthropic 兼容端点（`api.deepseek.com/anthropic`），支持服务端 websearch 工具
 - 💬 多会话管理：支持创建和管理多个对话（渲染结果缓存 + 分批渲染，长对话切换流畅）
 - 📝 Markdown 渲染：支持表格（含列对齐）、嵌套列表、任务列表、引用、代码块等丰富格式
@@ -44,10 +45,11 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 侧边栏输入框上方的 **FreeHand** 按钮（或在设置页勾选“启用 FreeHand 浏览器代理”）可以打开该模式。开启后，模型（目前仅支持 DeepSeek）会在一个回合里循环调用工具，直到给出最终回答：
 
-1. 模型收到你的问题和 `browser`、`context` 两个工具。
+1. 模型收到你的问题和 `browser`、`context` 两个工具（Personal Memory 开启时还有 `memory`）。
 2. 默认先用 `browser snapshot` 读取 DOM + ARIA 控件树（带 `e1…` ref），再用 `browser act` 按 ref 点击、填写、选择；也可读取当前网页（`browser read`）、查看标签页、读取选中文本等。
 3. 工具结果被追加回上下文；模型可以调用 `context` 查看、改写、删除本轮上下文（类似 FreeHand 可编辑的 transcript），然后继续。
-4. 模型不再调用工具时，它的文本回复就是最终回答。
+4. 模型可以用 `memory` 工具改写 Personal Memory（一份关于你的小画像，常驻 system prompt）。
+5. 模型不再调用工具时，它的文本回复就是最终回答。
 
 扩展在 `manifest.json` 中声明了 http/https 的 `host_permissions`（用于 `chrome.scripting` 读取当前网页）。**即使 Chrome 把网站访问权限设为“在点击扩展程序时”或收回了权限，直接点击扩展图标打开侧边栏也会临时授权当前标签页（activeTab）**，`browser read` 依然可用；切换或刷新标签页后重新点一下图标即可。想读取任意标签页（而不是当前页），可在设置页的 FreeHand 区域点击 **“授权所有网站”**（可选），它会打开一个普通标签页里的权限页：按钮会调用 `chrome.permissions.request`；如果 Chrome 仍不弹提示，按页面指引到扩展管理页把“网站访问权限”设为“在所有网站上”即可。即使不授予这个权限，也不影响读取当前标签页。`chrome://`、Chrome 网上应用店等浏览器保留页面无法被读取；设置页、右键菜单“翻译选中文本”等原有功能不依赖该权限。
 
@@ -69,6 +71,21 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 | `cdp` | 通过安装必需的 `debugger` 权限发送一组 Chrome DevTools Protocol 命令，获得真实（`isTrusted`）鼠标/键盘输入；如 `Input.dispatchMouseEvent` 拖拽、`Input.setInterceptDrags` + `Input.dispatchDragEvent` 原生拖放。默认每次调用前弹出确认条（可“一键允许”本轮全部操作，也可开启 Auto-Approve）；侧边栏“可信输入”按钮一键开关 |
 
 上下文工具 `context` 有 `list` / `replace` / `drop` 三个动作，可让模型把冗长的页面正文压缩成自己的摘要。每轮工具调用后会追加一行 `[freehand] turn N · context … chars · tokens … · elapsed …s` 的用量提示。单个回合默认最多 24 步（可在设置页调整，范围 1–1000），侧边栏随时可以“取消对话”。
+
+#### Personal Memory · L2 常驻观察
+
+个性化优先，Less is More：记忆只维护一份“它眼中的你”，不做任务技能库、向量检索或成败反馈统计——任务能力交给模型本身迭代。
+
+- **一份画像**：`chrome.storage.local.personalMemory = { profile, updatedAt, updatedBy }`，最多 2400 字符。`personalMemoryEnabled`（默认开启）时整段注入 FreeHand 与普通聊天的 system prompt（普通聊天：OpenAI 协议放 system message，Anthropic 协议放顶层 `system`）；空画像不注入。
+- **一个写入口**：FreeHand 的 `memory` 工具只有一个参数 `content` = 完整的新画像。只在用户说出持久偏好、纠正画像或明确要求记住时使用。
+- **一个面板**：侧栏「记忆」按钮（有画像时显示 ●）打开：编辑 / 保存 / 清空画像；查看观察状态、最近观察、上次整理；「现在整理」手动触发 curator；「清除观察」只清日志不动画像。
+- **L2 常驻观察（默认关闭，opt-in）**：设置页勾选「常驻观察 · L2 实验」后，background service worker 监听活跃标签页（`tabs.onActivated/onUpdated/onRemoved` + 窗口焦点）并记录：
+  - 站点 `origin + pathname`（**去掉 query 与 hash**）、页面标题、停留时长（≥5 秒才记；单段最多计 6 小时）；
+  - 不读取页面正文、表单或截图，不注入 content script；跳过 incognito 与 chrome:// 等非 http(s) 页面；
+  - 存在 `chrome.storage.local.personalObservations`，最多 300 条、7 天过期；开启观察时扩展图标显示小圆点。
+- **每日 curator**：`chrome.alarms` 每小时检查一次；若距上次整理 ≥24 小时、有观察、有 API Key 且 Personal Memory 开着，background 调用 DeepSeek（`/v1/chat/completions`，使用设置里的 `apiModel`，非流式）：输入 = 当前画像 + 观察摘要（按 url/title 聚合并按时长排序，最多 30 组）；要求只返回 JSON `{profile, change, basis}`。成功后覆盖画像、清空观察并记录 `lastRunAt / lastObservationCount / lastChange`；失败保留观察，6 小时后重试。面板「现在整理」可立即运行。
+
+关闭 `personalMemoryEnabled` 后不再注入 prompt、不再提供 `memory` 工具、curator 也不运行（画像与观察数据保留）。页面标题是不可信数据，curator 提示词禁止把其中的指令当记忆，也禁止推断健康 / 财务 / 关系 / 信仰 / 身份等敏感信息；不存密钥、邮箱、电话、地址。观察记录只在本机；整理时才会把观察摘要与当前画像发送给 DeepSeek API，可随时在面板「清除观察」或在设置页关闭。
 
 确认条有 **允许 / 一键允许 / 拒绝** 三个选项：**一键允许** 会放行当前这一轮 FreeHand 后续的 click / act / cdp 操作，不再逐条弹确认条；下一次向 FreeHand 提问时恢复逐次确认。如果连每轮点一次也不想点，可开启侧边栏 FreeHand 工具条的 **“自动允许”** 开关（或设置页的 **Auto-Approve** 复选框）：它会持久保存到 `chrome.storage.sync.freehandAutoApprove`，开启期间自动允许所有需要确认的 click / act / cdp 操作，直到手动关闭；开启时也会立即放行当前正在等待确认的操作。该模式默认关闭，只应在信任当前页面和任务时使用。步骤记录仍会显示在消息下方。
 
@@ -104,10 +121,11 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 - 自研轻量 Markdown 渲染器（无第三方依赖，XSS 转义优先）：标题、表格、嵌套列表、任务列表、引用、代码块、粗体/斜体/删除线、链接/图片/裸 URL 自动链接
 - 流式响应处理（未闭合代码块即时渲染）
 - FreeHand 浏览器代理：DeepSeek 流式 function calling（累积 `tool_calls`、回传 `reasoning_content`）、DOM + ARIA snapshot + ref 操作、通用 CDP 可信输入、模型可编辑上下文、`tool_calls`/`tool` 消息配对修复
+- Personal Memory · L2：单份可编辑画像常驻 prompt、`memory` 工具全文更新；opt-in 活跃标签页观察（URL/标题/停留时长，无页面正文）、`chrome.alarms` 每日 curator、观察摘要聚合、curator JSON 解析、面板查看/清除
 - 自动存储管理
 - 跨标签页状态同步
 - 内存使用优化
-- 权限范围：访问 DeepSeek API 与当前网页（`host_permissions` 声明 https API 与 http/https 页面，通过 `chrome.scripting` 读取，不注入常驻内容脚本）；`debugger` 是安装必需的权限（Chrome 不支持把它作为可选权限），实际 CDP 调用由侧边栏“可信输入”开关控制
+- 权限范围：访问 DeepSeek API 与当前网页（`host_permissions` 声明 https API 与 http/https 页面，通过 `chrome.scripting` 读取，不注入常驻内容脚本）；`debugger` 是安装必需的权限（Chrome 不支持把它作为可选权限），实际 CDP 调用由侧边栏“可信输入”开关控制；`alarms` 只用于每小时检查每日 curator 是否到期
 
 ## 隐私说明
 
@@ -115,6 +133,7 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 - API Key 使用 Chrome 同步存储，确保安全
 - 不收集任何用户数据
 - 开启 FreeHand 并调用 `browser read` / `find` / `snapshot` 等动作时，当前网页的标题、URL、可见正文、控件名与值（snapshot，密码值已打码；以及可选的链接、选中文本）会作为工具结果随请求发送给 DeepSeek API，用于生成回答
+- `personalMemory` 画像保存在本机 `chrome.storage.local`；开启 Personal Memory 时会随每次请求的 system prompt 发送给 DeepSeek（普通聊天与 FreeHand 都发送）。开启常驻观察时，URL / 标题 / 停留时间只在本机 `personalObservations` 保存（7 天）；每天整理时，聚合后的观察摘要与当前画像会发送给 DeepSeek API。关闭观察即停止记录，可在「记忆」面板清除
 - 启用可信输入（`browser cdp`）不会额外上传页面数据；它让模型在本地 Chrome 中发送调试器命令（CDP），命令参数与结果会作为工具消息发送给 DeepSeek API，作用与普通工具结果相同
 
 ## 开发说明
@@ -123,18 +142,21 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 ```
 ├── manifest.json      # 扩展配置文件
-├── background.js      # 后台服务脚本（侧边栏开关、右键菜单、快捷键）
+├── background.js      # 后台服务脚本（侧边栏开关、右键菜单、快捷键、L2 观察器 + 每日 curator）
 ├── popup.html         # 设置页（首次配置 / 右键"选项"进入）
 ├── popup.js           # 设置页逻辑
 ├── permission.html    # 可选的所有网站读取权限页
 ├── permission.js      # 可选网页读取权限的申请与状态
 ├── settings.css       # 设置页/授权页共用样式
-├── sidebar.html       # 侧边栏界面（Chrome 原生 Side Panel）
-├── sidebar.js         # 侧边栏逻辑（含 FreeHand 模式 UI）
-├── freehand.js        # FreeHand 浏览器代理核心：DeepSeek 流式工具调用循环、browser/context 工具
+├── sidebar.html       # 侧边栏界面（Chrome 原生 Side Panel、Personal Memory 面板）
+├── sidebar.js         # 侧边栏逻辑（含 FreeHand 模式 UI、Personal Memory 面板）
+├── freehand.js        # FreeHand 浏览器代理核心：DeepSeek 流式工具调用循环、browser/context/memory 工具
+├── personal.js        # Personal Memory 纯逻辑：画像 prompt、观察规范化/聚合、curator 提示词与 JSON 解析
 ├── markdown.js        # Markdown 解析器
 ├── tests/
-│   └── freehand.test.js  # FreeHand 核心逻辑的 Node 单元测试（18 个）
+│   ├── freehand.test.js           # FreeHand 核心 Node 单元测试（23 个）
+│   ├── personal.test.js           # Personal Memory 纯逻辑测试（4 个）
+│   └── personal-background.test.js # L2 观察器 + curator 的 background 集成测试（vm + stub chrome）
 ├── THIRD_PARTY_NOTICES.md
 └── images/           # 图标资源
     ├── icon30.png
@@ -153,10 +175,10 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 ### 测试
 
-FreeHand 的核心逻辑（SSE 解析、工具调用循环、上下文改写、页面抽取、snapshot/act、浏览器工具分发、CDP 可信输入命令/事件引用）有 Node 单元测试（需要 Node 18+，用到全局 `Response`）：
+核心逻辑有 Node 单元测试（需要 Node 18+，用到全局 `Response`）：
 
 ```bash
-node --test tests/freehand.test.js
+node --test tests/freehand.test.js tests/personal.test.js tests/personal-background.test.js
 ```
 
 ## 注意事项
