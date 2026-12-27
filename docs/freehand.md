@@ -49,6 +49,7 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 侧边栏实例用 `chrome.storage.session` 的心跳标明自己还活着（`freehandActiveRun:<instance>`）；`loadChats`
 读到没有心跳的残留 `status.type === "info"` / `freehandSteps[].state === "running"` 时，会把它标成
 「FreeHand 运行已中断…」并把 running 步骤记为 `error`，不再留一个永远不会结束的转圈状态。
+背景与 log 证据：[2026-12-27 FreeHand CDP 卡死状态归档](bugs/2026-12-27-freehand-cdp-stuck-status.md)。
 
 每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（`tool_choice: 'auto'`）；harness 不规定
 观察/操作流程。系统提示明确要求模型不要在调用失败或没有新信息后原样重复同一次调用，而要改参数或换方法。
