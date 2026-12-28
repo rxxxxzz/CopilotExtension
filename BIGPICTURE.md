@@ -22,7 +22,7 @@ WebCopilot 有两种对话模式，共用同一个侧边栏、对话存储和消
 | 工具 | 无 | `browser`（DOM + ARIA snapshot/act；含通用 `cdp` 可信输入） + `context`（本轮上下文管理） + `memory`（Personal Memory 画像全文更新，默认开启） |
 | 结束条件 | 收到流结束 | 模型返回不带 `tool_calls` 的文本回复（或达到配置的步数上限，默认 24） |
 | 额外能力 | — | 自动读取当前网页、标签页列表、选中文本、查找、链接、滚动、打开/切换/点击 |
-| Personal Memory | 注入同一份「它眼中的你」画像 | 同一份画像 + `memory` 全文更新；可选观察 → 请求时一小块“此刻”上下文（弱证据，不写画像） |
+| Personal Memory | 注入同一份「它眼中的你」画像 | 同一份世界 Memory + `memory` 全文更新；可选观察 → 请求时一小块“此刻”上下文（弱证据），对话后 reflection 决定是否写入 Memory |
 | 语音输入 / 对话 | 麦克风按钮：听写写入光标处；开启语音对话后停顿自动发送、逐句朗读并继续聆听；朗读中可点麦打断 | 同左；转写文字作为当前消息进入 FreeHand |
 
 用户旅程：
@@ -222,19 +222,28 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   `buildNowPrompt(observations, { now, currentPage })`：只看最近 24h、最多 3 组（按 url/title 聚合，
   按最近时间排序）、总预算 700 字符；fenced `<<<RECENT CONTEXT (untrusted data)>>>`，明确弱证据 /
   不是偏好 / 当前消息优先，并清除 fence 标记。活动标题 + 当前页标题/站点会随这一次请求发给 DeepSeek
-  API；关闭观察时不带它，不注入旧观察。不落新 storage key，不改 Memory。
+  API；关闭观察时不带它，不注入旧观察。不落新 storage key；拼装本身不改 Memory，事后 reflection 才决定是否写。
 - 注入：FreeHand 通过 `runFreeHandAgent(... nowContext)` → `buildSystemPrompt` 追加；普通聊天拼到
   `personalPrompt`。Memory / 近期对话 / 此刻都只是当前请求的上下文；Memory 由用户、`memory` 工具或普通聊天后的 reflection 更新。
-- **大壮的自反思更新**：普通聊天成功后，`sidebar.js` 的 `scheduleMemoryReflection` 用
-  `buildMemoryReflectionMessages(currentMemory, latestUser, latestAssistant)` 发一次非流式
-  `/v1/chat/completions`（同一 `apiModel`），只接受 JSON `{memory: string}` 或 `{memory: null}`；
-  非空且不同于当前才写（updatedBy=model）。队列串行；若 `updatedAt` 在排队/请求期间变了（用户保存/清空/
-  另一个更新）则放弃这次反思。FreeHand 分支已有 `memory` 工具，不重复。无定时器、不读浏览观察。
-- 可见性 / 控制：侧栏「记忆」按钮 → 面板编辑/保存/清空画像、查看最近观察、清除观察；设置页
+- **第一人称是从记忆里长出来的，不是预置身份**：Memory prompt 不写 `You are 大壮`，也不把 大壮 / 小海 塞进 system prompt——初始没有这些意识。它只说：这是你自己的 Memory，来自你注意和理解到的东西；用“我”写，使用你在 Memory 或对话里真正学到的名字（未知就用“你”，不编）。`memory` 工具 / 反思同样这样要求，并把旧的 助手 / 用户 第三人称档案改写回第一人称。
+- **日志可证**：侧栏 Console 过滤 `[Memory]` 可看 loaded / context built（`observationGroups` / `includesCurrentPage` / `dialogueIncluded` / `chars`） / queued / running / request / no change / updated / failed；`[Memory] updated {chars, updatedAt}` 才代表落盘。面板也显示「最近反思」与「上次请求带入」摘要。
+- **时间与地点**：`buildWorldClockPrompt(now)` 给出 `WORLD CLOCK — YYYY-MM-DD HH:mm 星期 · IANA 时区 · UTC±NN:NN`，在
+  `buildNowContextForRequest` 里总是进入 prompt（Memory 开启时）；反思 prompt 同样带它。`timeText` 改为完整日期时间，
+  观察行的 `last …` 从相对时间改为绝对时间（保留“30m ago”作参考），近期对话行同样带完整日期。`memory` 工具与
+  反思的系统提示都要求：事件 / 约定 / 决定带日期，知道时带地点或来源（站点或“in conversation”），未知不编造。
+  时间是设备本地时间（不读真实地理位置）；地点只到当前站点标题/站点，且只在观察开启时。
+- **Agent 的自反思更新（观察也进入 Memory）**：普通聊天和 FreeHand 成功后，`sidebar.js` 的
+  `scheduleMemoryReflection` 用 `buildMemoryReflectionMessages(currentMemory, latestUser,
+  latestAssistant, observationContext)` 发一次非流式 `/v1/chat/completions`（同一 `apiModel`），
+  `observationContext` 就是本次请求的“世界上下文”（近期对话、观察此刻、当前页）。只接受 JSON
+  `{memory: string}` 或 `{memory: null}`；非空且不同于当前才写（updatedBy=model）。队列串行；若
+  `updatedAt` 在排队/请求期间变了（用户保存/清空/另一个更新）则放弃这次反思。无定时器。FreeHand 另有
+  `memory` 工具；两者共享同一份 Memory 与同一并发队列。
+- 可见性 / 控制：侧栏「记忆」按钮 → 面板编辑/保存/清空 Memory、查看世界时钟 / 更新时间 / 最近反思状态 / 上次请求带入 / 最近观察（绝对日期 + 站点）、清除观察；设置页
   `personalMemoryEnabled` / `personalObservationEnabled`；观察开启时扩展图标 badge ●；关闭观察丢弃
   当前段并移除 session key；关闭 memory 不注入画像 / 此刻、不暴露 memory 工具。
-- 测试：`personal.test.js`（6）：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`
-  （fence / 预算 / 3 组 / 24h）、`buildDialoguePrompt`（近期其他对话 / 3 个 / 7 天）、自反思 prompt / JSON 解析；
+- 测试：`personal.test.js`（7）：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`
+  （fence / 预算 / 3 组 / 24h）、`buildDialoguePrompt`（近期其他对话 / 3 个 / 7 天）、自反思 prompt / JSON 解析、世界时钟；
   `personal-background.test.js`（1，vm + stub chrome）：opt-in 刷新、dwell 记录、关闭观察清理、全程无
   模型调用；`freehand.test.js` 测 `buildSystemPrompt` 注入 `nowContext` 与 memory 工具按需暴露。
 
@@ -345,21 +354,21 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | --- | --- | --- |
 | `manifest.json` | 61 | MV3 配置、权限（含必需 `debugger`）、side_panel、options_ui、commands |
 | `background.js` | 383 | action 点击 → activeTab + sidePanel；command 快捷键；右键翻译；storage 同步 action popup；观察器（tabs/windows 事件 + storage.session 状态），不调用模型 |
-| `sidebar.html` | 948 | 侧边栏骨架、FreeHand 工具条/确认条（含一键允许、Auto-Approve 开关）、Personal Memory 面板、语音输入按钮/状态、消息/Markdown 样式 |
-| `sidebar.js` | 3066 | 会话管理、普通 Chat SSE/重试、FreeHand UI（可信输入开关 + 本轮一键允许 + Auto-Approve 持久开关）、Personal Memory 面板、语音输入与语音对话集成（AEC 会话音轨 / 动态停顿与预计发送状态 / 流式回复逐句 TTS + 句子合批 / 语言匹配 voice / 朗读期间关闭识别 / 自动续听 / 点麦打断并中止生成 / 语音回答 prompt / MediaRecorder 录音 → WAV → DeepSeek ASR 复核与回退）、步骤渲染、僵尸 running 状态对账（storage.session 心跳） |
+| `sidebar.html` | 956 | 侧边栏骨架、FreeHand 工具条/确认条（含一键允许、Auto-Approve 开关）、Personal Memory 面板、语音输入按钮/状态、消息/Markdown 样式 |
+| `sidebar.js` | 3196 | 会话管理、普通 Chat SSE/重试、FreeHand UI（可信输入开关 + 本轮一键允许 + Auto-Approve 持久开关）、Personal Memory 面板、语音输入与语音对话集成（AEC 会话音轨 / 动态停顿与预计发送状态 / 流式回复逐句 TTS + 句子合批 / 语言匹配 voice / 朗读期间关闭识别 / 自动续听 / 点麦打断并中止生成 / 语音回答 prompt / MediaRecorder 录音 → WAV → DeepSeek ASR 复核与回退）、步骤渲染、僵尸 running 状态对账（storage.session 心跳） |
 | `voice.js` | 423 | 语音输入纯逻辑与控制：Web Speech API 探测、语言选择、转写片段拼接、idle/starting/listening/stopping 状态机、错误映射、Markdown→朗读文本清理、句子切分、动态停顿时长、PCM16 WAV 编码、audioTrack 透传、陈旧事件隔离 |
 | `voice-permission.html` / `voice-permission.js` | 86 / 103 | 麦克风权限引导页：状态检查、`getUserMedia({audio})` 授权、音轨立即释放、关闭页面 |
 | `freehand.js` | 2273 | FreeHand 核心：SSE 解析、DeepSeek 请求、agent 循环、context 工具、`memory` 画像更新工具、`buildSystemPrompt`（含 Memory / nowContext / voicePrompt）、snapshot/act、页面脚本、browser 工具、CDP 桥（单条 sendCommand 30s 超时兜底） |
-| `personal.js` | 357 | Memory 纯逻辑：记忆 prompt（fenced）、URL 去参、观察规范化/聚合、`buildNowPrompt`、`buildDialoguePrompt`（近期其他对话） |
+| `personal.js` | 396 | Memory 纯逻辑：记忆 prompt（fenced）、URL 去参、观察规范化/聚合、`buildNowPrompt`、`buildDialoguePrompt`（近期其他对话） |
 | `markdown.js` | 353 | 自研 Markdown→HTML，XSS 转义优先 |
 | `popup.html` / `popup.js` | 202 / 316 | 设置页：“模型与密钥”“FreeHand 浏览器代理”“Personal Memory”“语音输入”卡片（含语音开关 / 对话模式 / 高准确度 DeepSeek ASR / 语言 / 授权页、Auto-Approve、画像开关、观察 opt-in、单个回合最大步数） |
 | `permission.html` / `permission.js` | 97 / 75 | 可选的所有网站读取权限页 |
 | `settings.css` | 592 | 设置页 / 权限页共用设计系统（明暗主题变量、语音语言下拉布局） |
 | `tests/freehand.test.js` | 863 | 23 个 Node 单元测试（含 Personal Memory / nowContext prompt / memory 工具按需暴露 / CDP sendCommand 超时） |
-| `tests/personal.test.js` | 149 | 6 个 Memory 纯逻辑测试（记忆 prompt、观察聚合、`buildNowPrompt`、`buildDialoguePrompt`、自反思） |
+| `tests/personal.test.js` | 171 | 7 个 Memory 纯逻辑测试（记忆 prompt、观察聚合、`buildNowPrompt`、`buildDialoguePrompt`、自反思、世界时钟） |
 | `tests/personal-background.test.js` | 164 | 1 个 background 集成测试（vm + stub chrome：opt-in 观察、dwell、无模型调用、关闭清理） |
 | `tests/voice.test.js` | 356 | 13 个语音输入测试（语言/拼接/转写收集/草稿插入/错误、句子切分与停顿时长、PCM16 WAV 编码、Markdown→朗读文本、控制器状态机 + audioTrack 透传、abort/过期事件、降级） |
-| `docs/freehand.md` | 302 | FreeHand 设计细节（数据流、snapshot/act、CDP 可信输入、Personal Memory / 画像 + 此刻、安全、后续供应商） |
+| `docs/freehand.md` | 305 | FreeHand 设计细节（数据流、snapshot/act、CDP 可信输入、Personal Memory / 画像 + 此刻、安全、后续供应商） |
 | `docs/personal-memory-direction.md` | 138 | Personal Memory 方向讨论稿：副驾驶 / 了解我、现状、缺口、P0/P1/P2 建议与待确认问题 |
 | `THIRD_PARTY_NOTICES.md` | 33 | FreeHand MIT 归属 |
 
@@ -413,7 +422,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 
 ## 8. 质量与验证
 
-- 单元测试（Node 18+，用全局 `Response`）：`node --test tests/voice.test.js tests/freehand.test.js tests/personal.test.js tests/personal-background.test.js` → **43/43 通过**
+- 单元测试（Node 18+，用全局 `Response`）：`node --test tests/voice.test.js tests/freehand.test.js tests/personal.test.js tests/personal-background.test.js` → **44/44 通过**
   - SSE 解析 / 任意切块、content+reasoning+tool_calls 累积、usage
   - DeepSeek 请求体、认证、stream_options、两工具 schema
   - `SYSTEM_PROMPT` 把观察/下一步交给模型，并要求失败或无新信息后不得原样重复调用
@@ -429,9 +438,9 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   - `buildSystemPrompt` 在 `personalMemoryEnabled` 时注入 fenced 画像与 `nowContext`；`memory` 工具按需
     暴露；`runFreeHandAgent` 的 system prompt / tools 随 `personalMemoryEnabled`、`personalProfile`、
     `nowContext`、`executeMemory` 变化（23 个 freehand 测试）
-  - `personal.test.js` 6：记忆 prompt（fenced）、URL 去 query/hash/凭据与 incognito、观察规范化 / 过期 /
+  - `personal.test.js` 7：记忆 prompt（fenced）、URL 去 query/hash/凭据与 incognito、观察规范化 / 过期 /
     上限 / 聚合、`buildNowPrompt`（fenced / 3 组 / 24h / 700 字 / 防 fence 注入）、`buildDialoguePrompt`
-    （其他近期对话 / 3 个 / 7 天）、自反思 prompt 与 JSON 解析（memory 或 null）
+    （其他近期对话 / 3 个 / 7 天）、自反思 prompt 与 JSON 解析（memory 或 null）、世界时钟
   - `personal-background.test.js` 1（vm + stub chrome + stub fetch）：默认关闭不记录；显式 opt-in 后活跃
     标签页观察；20s dwell → 落库且 URL 去参数；观察器全程不调用模型、不写画像；关闭观察 → 移除 session
     state 且不再记录
@@ -492,7 +501,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 
 **限制**
 
-- 语音输入依赖 Web Speech API（Chrome / Edge 等），由浏览器语音服务转写（通常需要网络，可能发送音频给浏览器厂商）；识别语言默认跟随浏览器，设置页只提供有限的预设语言；不做本地/离线转写。听写模式不会自动发送；语音对话模式会在动态停顿后自动发送，因此听错时可能直接发出，默认关闭。语音对话已逐句流式朗读，朗读期间关闭语音识别、全部读完后才重新聆听（避免把朗读自录到输入框）；**自动语音插话暂未启用**（浏览器回声消除不稳定，会把大壮自己的朗读识别成用户输入），点麦可打断并中止生成；没有唤醒词 / 常驻监听，思考阶段点麦会退出会话；动态停顿是文字启发式，不是语义 endpoint；TTS 依赖浏览器语音合成。手动编辑输入框、发送、切换对话会中止当前语音会话。
+- 语音输入依赖 Web Speech API（Chrome / Edge 等），由浏览器语音服务转写（通常需要网络，可能发送音频给浏览器厂商）；识别语言默认跟随浏览器，设置页只提供有限的预设语言；不做本地/离线转写。听写模式不会自动发送；语音对话模式会在动态停顿后自动发送，因此听错时可能直接发出，默认关闭。语音对话已逐句流式朗读，朗读期间关闭语音识别、全部读完后才重新聆听（避免把朗读自录到输入框）；**自动语音插话暂未启用**（浏览器回声消除不稳定，会把它自己的朗读识别成用户输入），点麦可打断并中止生成；没有唤醒词 / 常驻监听，思考阶段点麦会退出会话；动态停顿是文字启发式，不是语义 endpoint；TTS 依赖浏览器语音合成。手动编辑输入框、发送、切换对话会中止当前语音会话。
 - 高准确度识别（`voiceAsrEnabled` 默认开启）依赖 DeepSeek ASR：同一个 DeepSeek API Key，每句一个非流式请求，音频最长 120 秒 / 8 MiB，按音频时长计费；要等复核返回才发送，通常增加延迟；超时 / 失败 / 无 Key 时回退浏览器转写。录音由 MediaRecorder 转 16 kHz WAV，只保存在内存、不写 storage。
 - FreeHand 只支持 DeepSeek Chat Completions；不支持 Anthropic 协议的 FreeHand、不支持其它供应商。
 - 没有视觉能力（不能截图/看图片）；snapshot/act 覆盖主文档 + open shadow root，closed shadow root、跨源 iframe、虚拟列表未渲染项、无 role/语义的自定义控件可能漏掉；原生 DnD / Canvas / 文件 / IME 需升级到 `debugger` 权限的 `cdp`（或用户接管）。

@@ -110,6 +110,9 @@ const memoryProfileUpdated = document.getElementById('memoryProfileUpdated');
 const memorySaveButton = document.getElementById('memorySaveButton');
 const memoryClearProfileButton = document.getElementById('memoryClearProfileButton');
 const memoryProfileStatus = document.getElementById('memoryProfileStatus');
+const memoryWorldClock = document.getElementById('memoryWorldClock');
+const memoryReflectionStatus = document.getElementById('memoryReflectionStatus');
+const memoryContextStatus = document.getElementById('memoryContextStatus');
 const memoryObserverStatus = document.getElementById('memoryObserverStatus');
 const memoryClearObservationsButton = document.getElementById('memoryClearObservationsButton');
 const memoryRecentSummary = document.getElementById('memoryRecentSummary');
@@ -125,6 +128,8 @@ let personalMemory = { version: 1, profile: '', updatedAt: 0, updatedBy: '' };
 let personalObservations = [];
 let memoryProfileDirty = false;
 let memoryReflectionQueue = Promise.resolve();
+let memoryReflectionInfo = null;
+let memoryContextInfo = null;
 
 // FreeHand 运行归属：每个侧边栏页面实例一个 id。运行期间在 storage.session 写心跳；
 // 页面重新载入后，内存里的循环已经不存在，但 storage.local 里可能还留着上一条
@@ -1102,7 +1107,9 @@ async function reconcileInterruptedFreehandRuns() {
 function memoryTimeText(ts) {
   if (!ts) return '';
   try {
-    return new Date(Number(ts)).toLocaleString();
+    return personalMemoryApi && personalMemoryApi.timeText
+      ? personalMemoryApi.timeText(ts)
+      : new Date(Number(ts)).toLocaleString();
   } catch (error) {
     return '';
   }
@@ -1182,12 +1189,15 @@ function renderPersonalObserverStatus() {
 
 function renderPersonalMemoryUi() {
   if (memoryPanel && !memoryPanel.hidden) {
+    renderMemoryWorldClock();
+    renderMemoryReflectionInfo();
+    renderMemoryContextInfo();
     if (memoryProfileInput && !memoryProfileDirty && memoryProfileInput.value !== personalMemory.profile) {
       memoryProfileInput.value = personalMemory.profile;
     }
     if (memoryProfileInput) updateMemoryProfileCount();
     if (memoryProfileUpdated) {
-      const sourceLabels = { user: '你编辑', model: 'FreeHand 更新', curator: '旧版观察整理' };
+      const sourceLabels = { user: '你编辑', model: '自我更新', curator: '旧版观察整理' };
       const source = sourceLabels[personalMemory.updatedBy] || '尚未写入';
       const when = memoryTimeText(personalMemory.updatedAt);
       memoryProfileUpdated.textContent = when ? `${source} · ${when}` : source;
@@ -1196,6 +1206,54 @@ function renderPersonalMemoryUi() {
   }
   renderPersonalObserverStatus();
   setPersonalMemoryUi();
+}
+
+function renderMemoryWorldClock() {
+  if (!memoryWorldClock || !personalMemoryApi || !personalMemoryApi.buildWorldClockPrompt) return;
+  const clock = personalMemoryApi.buildWorldClockPrompt(Date.now()).split('\n')[0];
+  memoryWorldClock.textContent = clock.replace(/^WORLD CLOCK — /, '世界时钟 · ');
+  memoryWorldClock.title = '时间来自设备本地时钟与浏览器时区；空间只到站点/对话来源，不读取真实地理位置。';
+}
+
+function renderMemoryReflectionInfo() {
+  if (!memoryReflectionStatus) return;
+  if (!memoryReflectionInfo) {
+    memoryReflectionStatus.textContent = '最近反思：还没有（成功对话后会自动尝试）';
+    return;
+  }
+  const labels = {
+    queued: '排队中',
+    running: '正在整理',
+    nochange: '未发现值得记的事',
+    updated: '已更新 Memory',
+    skipped: '已跳过',
+    failed: '失败'
+  };
+  const label = labels[memoryReflectionInfo.state] || memoryReflectionInfo.state;
+  const note = memoryReflectionInfo.note ? `（${memoryReflectionInfo.note}）` : '';
+  const when = memoryTimeText(memoryReflectionInfo.at);
+  memoryReflectionStatus.textContent = `最近反思：${label}${note}${when ? ` · ${when}` : ''}`;
+}
+
+function setMemoryReflectionInfo(state, note) {
+  memoryReflectionInfo = { state: state, note: note || '', at: Date.now() };
+  renderMemoryReflectionInfo();
+}
+
+function renderMemoryContextInfo() {
+  if (!memoryContextStatus) return;
+  if (!memoryContextInfo) {
+    memoryContextStatus.textContent = '上次请求带入：还没有（发送一次消息后显示）';
+    return;
+  }
+  const info = memoryContextInfo;
+  const dialogue = info.dialogueIncluded ? '近期对话' : '无近期对话';
+  const observation = !info.observationEnabled
+    ? '观察未开启'
+    : `观察 ${info.observationGroups} 组${info.includesCurrentPage ? ' + 当前页' : ''}`;
+  const when = memoryTimeText(info.at);
+  memoryContextStatus.textContent =
+    `上次请求带入：${dialogue} · ${observation} · ${info.chars} 字${when ? ` · ${when}` : ''}`;
 }
 
 function savePersonalMemoryState() {
@@ -1234,30 +1292,54 @@ function currentPageForMemory() {
 async function buildNowContextForRequest() {
   if (!personalMemoryEnabled) return '';
   const now = Date.now();
-  const parts = [];
+  const parts = [personalMemoryApi.buildWorldClockPrompt(now)];
   const dialogue = personalMemoryApi.buildDialoguePrompt(chats, {
     now: now,
     currentChatId: currentChatId
   });
   if (dialogue) parts.push(dialogue);
+  let nowPrompt = '';
+  let currentPage = null;
   if (personalObservationEnabled) {
-    const currentPage = await currentPageForMemory();
-    const nowPrompt = personalMemoryApi.buildNowPrompt(personalObservations, {
+    currentPage = await currentPageForMemory();
+    nowPrompt = personalMemoryApi.buildNowPrompt(personalObservations, {
       now: now,
       currentPage: currentPage
     });
     if (nowPrompt) parts.push(nowPrompt);
   }
+  const observationLines = nowPrompt ? (nowPrompt.match(/^- /gm) || []).length : 0;
+  const includesCurrentPage = Boolean(nowPrompt && nowPrompt.includes('- Currently open:'));
+  memoryContextInfo = {
+    at: now,
+    observationEnabled: personalObservationEnabled,
+    totalObservations: personalObservations.length,
+    observationGroups: Math.max(0, observationLines - (includesCurrentPage ? 1 : 0)),
+    includesCurrentPage: includesCurrentPage,
+    dialogueIncluded: Boolean(dialogue),
+    chars: parts.join('\n\n').length
+  };
+  console.info('[Memory] context built', memoryContextInfo);
+  renderMemoryContextInfo();
   return parts.join('\n\n');
 }
 
-// 大壮的自我迭代：一次成功的对话之后，给它一次机会用同一模型、同一份 Memory
-// 决定是否值得更新。返回 null 就不改；不读浏览观察、不跑定时任务。
-async function requestMemoryReflection(apiSettings, apiKey, userText, assistantText) {
+// Agent 的自我迭代：一次成功的对话之后，给它一次机会用同一模型、同一份 Memory
+// 决定是否值得更新。输入包含这一轮交流和刚刚感知到的世界上下文；返回 null 就不改。
+async function requestMemoryReflection(apiSettings, apiKey, userText, assistantText, observationContext) {
   const messages = personalMemoryApi.buildMemoryReflectionMessages({
     profile: personalMemory.profile,
     user: userText,
-    assistant: assistantText
+    assistant: assistantText,
+    observationContext: observationContext || '',
+    now: Date.now()
+  });
+  console.info('[Memory] reflection request', {
+    model: apiSettings.apiModel || 'deepseek-chat',
+    profileChars: personalMemory.profile.length,
+    userChars: userText.length,
+    assistantChars: assistantText.length,
+    contextChars: (observationContext || '').length
   });
   const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
     method: 'POST',
@@ -1269,32 +1351,60 @@ async function requestMemoryReflection(apiSettings, apiKey, userText, assistantT
       model: apiSettings.apiModel || 'deepseek-chat',
       messages: messages,
       temperature: 0.2,
-      max_tokens: 1600,
+      max_tokens: 4000,
       stream: false
     })
   });
-  if (!response.ok) return null;
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      if (errorBody && errorBody.error && errorBody.error.message) detail += `: ${errorBody.error.message}`;
+    } catch (error) { /* ignore body */ }
+    throw new Error(detail);
+  }
   const payload = await response.json();
   const content = payload && payload.choices && payload.choices[0] && payload.choices[0].message
     ? payload.choices[0].message.content
     : '';
   const parsed = personalMemoryApi.parseMemoryReflectionResponse(content);
-  return parsed.ok ? parsed : null;
+  if (!parsed.ok) throw new Error(parsed.error || '反思返回不是 JSON');
+  return parsed;
 }
 
-function scheduleMemoryReflection(apiSettings, apiKey, userText, assistantText) {
+function scheduleMemoryReflection(apiSettings, apiKey, userText, assistantText, observationContext) {
   if (!personalMemoryEnabled || !apiKey || !userText || !assistantText) return;
   const baseUpdatedAt = personalMemory.updatedAt;
+  setMemoryReflectionInfo('queued');
+  console.info('[Memory] reflection queued');
   memoryReflectionQueue = memoryReflectionQueue.then(async () => {
     if (!personalMemoryEnabled || !isExtensionContextValid()) return;
     // 排队期间用户保存/清空了 Memory：这次反思作废，不覆盖用户的决定。
-    if (personalMemory.updatedAt !== baseUpdatedAt) return;
+    if (personalMemory.updatedAt !== baseUpdatedAt) {
+      setMemoryReflectionInfo('skipped', 'Memory 已被更改');
+      return;
+    }
+    setMemoryReflectionInfo('running');
+    console.info('[Memory] reflection running');
     try {
-      const parsed = await requestMemoryReflection(apiSettings, apiKey, userText, assistantText);
-      if (!parsed || !parsed.memory || !personalMemoryEnabled) return;
+      const parsed = await requestMemoryReflection(
+        apiSettings, apiKey, userText, assistantText, observationContext);
+      if (!personalMemoryEnabled) return;
+      if (!parsed.memory) {
+        setMemoryReflectionInfo('nochange');
+        console.info('[Memory] reflection result: no change');
+        return;
+      }
       // 反思期间用户（或其他侧栏）改过 Memory：不要覆盖它。
-      if (personalMemory.updatedAt !== baseUpdatedAt) return;
-      if (parsed.memory === personalMemory.profile) return;
+      if (personalMemory.updatedAt !== baseUpdatedAt) {
+        setMemoryReflectionInfo('skipped', 'Memory 已被更改');
+        return;
+      }
+      if (parsed.memory === personalMemory.profile) {
+        setMemoryReflectionInfo('nochange', '内容未变');
+        console.info('[Memory] reflection result: same content');
+        return;
+      }
       personalMemory = {
         ...personalMemory,
         profile: parsed.memory,
@@ -1304,8 +1414,11 @@ function scheduleMemoryReflection(apiSettings, apiKey, userText, assistantText) 
       memoryProfileDirty = false;
       await savePersonalMemoryState();
       renderPersonalMemoryUi();
+      setMemoryReflectionInfo('updated');
+      console.info('[Memory] updated', { chars: personalMemory.profile.length, updatedAt: personalMemory.updatedAt });
     } catch (error) {
-      console.warn('WebCopilot: memory reflection skipped:', error);
+      console.warn('[Memory] reflection failed:', error);
+      setMemoryReflectionInfo('failed', error && error.message ? error.message : String(error));
     }
   }).catch((error) => {
     console.warn('WebCopilot: memory reflection queue error:', error);
@@ -1714,6 +1827,12 @@ function loadChats() {
   chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate', 'personalMemory', 'personalObservations'], async (result) => {
     personalMemory = personalMemoryApi.normalizePersonalMemory(result.personalMemory);
     personalObservations = personalMemoryApi.trimObservations(result.personalObservations, Date.now());
+    console.info('[Memory] loaded', {
+      profileChars: personalMemory.profile.length,
+      updatedAt: personalMemory.updatedAt,
+      updatedBy: personalMemory.updatedBy,
+      observations: personalObservations.length
+    });
     if (result.chats && result.chats.length > 0) {
       chats = result.chats;
       // 只有当存储的标签页ID与当前标签页ID匹配时，才使用存储的currentChatId
@@ -2485,6 +2604,12 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
         `FreeHand 完成 · ${result.turns} 步 · ${result.usage.totalTokens} tokens`, 'success');
     }
     await saveChats();
+    const lastUser = conversation && conversation.length
+      ? conversation[conversation.length - 1]
+      : null;
+    if (personalMemoryEnabled && lastUser && lastUser.role === 'user' && result.content) {
+      scheduleMemoryReflection(apiSettings, apiKey, lastUser.content || '', result.content, nowContext || '');
+    }
   } catch (error) {
     console.error('WebCopilot: FreeHand 错误:', error);
     const aborted = error && (error.name === 'AbortError' || error.message === '对话已取消');
@@ -2737,7 +2862,7 @@ async function sendMessage() {
     }
 
     if (personalMemoryEnabled && currentMessage.trim() && message.trim()) {
-      scheduleMemoryReflection(apiSettings, apiKey, message, currentMessage);
+      scheduleMemoryReflection(apiSettings, apiKey, message, currentMessage, nowContext);
     }
   } catch (error) {
     console.error('WebCopilot: 对话错误:', error);
@@ -2862,6 +2987,11 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     // Personal Memory / 观察日志（background 或另一个侧边栏更新）
     if (changes.personalMemory) {
       personalMemory = personalMemoryApi.normalizePersonalMemory(changes.personalMemory.newValue);
+      console.info('[Memory] storage changed', {
+        profileChars: personalMemory.profile.length,
+        updatedAt: personalMemory.updatedAt,
+        updatedBy: personalMemory.updatedBy
+      });
       renderPersonalMemoryUi();
     }
     if (changes.personalObservations) {
