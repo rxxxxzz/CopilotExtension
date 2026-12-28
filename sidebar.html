@@ -23,6 +23,8 @@
       --button-disabled: #cccccc;
       --shadow-color: rgba(0, 0, 0, 0.1);
       --hover-overlay: rgba(0, 0, 0, 0.05);
+      --voice-recording-bg: #d93025;
+      --voice-recording-text: #ffffff;
     }
 
     @media (prefers-color-scheme: dark) {
@@ -46,6 +48,8 @@
         --button-disabled: #5f6368;
         --shadow-color: rgba(0, 0, 0, 0.3);
         --hover-overlay: rgba(255, 255, 255, 0.05);
+        --voice-recording-bg: #f28b82;
+        --voice-recording-text: #202124;
       }
     }
 
@@ -212,6 +216,7 @@
     .input-container {
       min-height: 64px;
       display: flex;
+      flex-direction: column;
       gap: 8px;
       background-color: var(--bg-secondary);
       padding: 12px;
@@ -220,8 +225,14 @@
       position: sticky;
       bottom: 0;
     }
+    .input-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
     #userInput {
-      flex: 1;
+      flex: 1 1 auto;
+      min-width: 0;
       padding: 8px;
       border: 1px solid var(--border-color);
       border-radius: 4px;
@@ -234,6 +245,85 @@
     }
     #userInput::placeholder {
       color: var(--text-secondary);
+    }
+    .voice-button {
+      flex: 0 0 36px;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background-color: var(--bg-secondary);
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .voice-button:hover:not(:disabled) {
+      background-color: var(--hover-bg);
+      color: var(--text-primary);
+    }
+    .voice-button svg {
+      width: 18px;
+      height: 18px;
+      pointer-events: none;
+    }
+    .voice-button.listening {
+      background-color: var(--voice-recording-bg);
+      border-color: var(--voice-recording-bg);
+      color: var(--voice-recording-text);
+      animation: voice-recording-pulse 1.5s ease-out infinite;
+    }
+    .voice-button:disabled {
+      background-color: var(--button-disabled);
+      border-color: var(--button-disabled);
+      color: var(--text-secondary);
+      cursor: not-allowed;
+      animation: none;
+    }
+    .voice-status {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+    .voice-button[hidden],
+    .voice-status[hidden],
+    .voice-permission-button[hidden] {
+      display: none;
+    }
+    .voice-status.active {
+      color: var(--accent-color);
+    }
+    .voice-status.error {
+      color: var(--message-error-text);
+    }
+    .voice-permission-button {
+      padding: 2px 7px;
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      background: transparent;
+      color: inherit;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .voice-permission-button:hover {
+      background-color: var(--hover-bg);
+    }
+    @keyframes voice-recording-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(217, 48, 37, 0.35); }
+      70% { box-shadow: 0 0 0 5px rgba(217, 48, 37, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(217, 48, 37, 0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .voice-button.listening {
+        animation: none;
+      }
     }
     #sendButton {
       padding: 8px 16px;
@@ -664,7 +754,7 @@
       50% { opacity: 1; }
     }
 
-    /* ---- Personal Memory · L2 常驻观察与每日整理 ---- */
+    /* ---- Personal Memory · 画像 + 请求时的“此刻”上下文 ---- */
     .freehand-toggle.memory-open {
       border-color: var(--accent-color);
       color: var(--accent-color);
@@ -761,7 +851,6 @@
     }
     .memory-observer-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
     .memory-observer-head > span { flex: 1; min-width: 90px; color: var(--text-secondary); }
-    .memory-curator-status { color: var(--text-secondary); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
     .memory-recent summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
     .memory-recent-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-secondary); }
     .memory-recent-item { display: flex; gap: 6px; align-items: baseline; line-height: 1.4; }
@@ -800,18 +889,18 @@
         <button id="freehandAutoApproveButton" class="freehand-toggle auto-approve" aria-pressed="false"
                 title="点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认">自动允许 · 关</button>
         <button id="freehandMemoryButton" class="freehand-toggle"
-                title="查看 Personal Memory：它眼中的你" aria-expanded="false">记忆</button>
+                title="查看 Memory：它记得的" aria-expanded="false">记忆</button>
         <span class="freehand-hint" id="freehandHint">未开启：纯聊天</span>
       </div>
       <section class="memory-panel" id="memoryPanel" aria-label="Personal Memory" hidden>
         <div class="memory-panel-head">
           <span class="memory-panel-title">Personal Memory</span>
-          <span class="memory-panel-count" id="memoryPanelMeta">它眼中的你</span>
+          <span class="memory-panel-count" id="memoryPanelMeta">你 · 对话 · 世界</span>
           <button type="button" class="memory-panel-close" id="memoryCloseButton" title="关闭 Personal Memory" aria-label="关闭 Personal Memory">×</button>
         </div>
-        <p class="memory-panel-hint">一份常驻每个对话的“关于你”。可以直接改；FreeHand 也能在你分享持久偏好时用 memory 工具更新。</p>
+        <p class="memory-panel-hint">一份常驻每个对话的 Memory：关于你、你们说过的话、你探索世界时认识的东西。可以直接改；FreeHand 也能用 memory 工具更新。开启观察后，最近的活动只会在每一次请求里作为一小块“此刻”交给模型，不写回这份记忆。</p>
         <textarea id="memoryProfileInput" class="memory-profile-input" maxlength="2400"
-          placeholder="它还不认识你。可以写：怎么称呼你、交流偏好、边界、最近在意的事。"></textarea>
+          placeholder="它还记得的不多。可以写：怎么称呼你、交流偏好、边界、最近在意的事；也可以写你们聊过什么、探索过什么。"></textarea>
         <div class="memory-profile-meta">
           <span id="memoryProfileCount">0 / 2400</span>
           <span id="memoryProfileUpdated"></span>
@@ -824,23 +913,36 @@
         <div class="memory-observer">
           <div class="memory-observer-head">
             <span id="memoryObserverStatus">观察：关</span>
-            <button type="button" id="memoryCurateButton">现在整理</button>
             <button type="button" id="memoryClearObservationsButton">清除观察</button>
           </div>
-          <div class="memory-curator-status" id="memoryCuratorStatus"></div>
           <details class="memory-recent" id="memoryRecentDetails">
             <summary id="memoryRecentSummary">最近观察</summary>
             <div class="memory-recent-list" id="memoryRecentList"></div>
           </details>
         </div>
-        <p class="memory-panel-footnote">观察只记录标题、地址（去掉参数和 hash）与停留时间，不读页面正文或截图；只在本机保存，7 天过期。观察开关在设置页。</p>
+        <p class="memory-panel-footnote">观察 opt-in，只记录标题、地址（去掉参数和 hash）与停留时间，不读页面正文或截图；只在本机保存，7 天过期。开启时每个请求只会带最多 3 组最近活动，标注为不可信的弱证据；观察开关在设置页。</p>
       </section>
       <div class="input-container">
-        <textarea id="userInput" placeholder="输入消息..." rows="1"></textarea>
-        <button id="sendButton">发送</button>
+        <div class="input-row">
+          <textarea id="userInput" placeholder="输入消息..." rows="1"></textarea>
+          <button id="voiceButton" type="button" class="voice-button" aria-label="开始语音输入"
+                  aria-pressed="false" disabled title="语音输入：再点一次停止，识别文字会先写入输入框">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="2.5" width="6" height="12" rx="3"></rect>
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"></path>
+            </svg>
+          </button>
+          <button id="sendButton">发送</button>
+        </div>
+        <div id="voiceStatus" class="voice-status" role="status" aria-live="polite" hidden>
+          <span id="voiceStatusText"></span>
+          <button id="voicePermissionButton" type="button" class="voice-permission-button" hidden>打开麦克风授权页</button>
+        </div>
       </div>
     </div>
   </div>
+  <script src="voice.js"></script>
   <script src="sidebar.js"></script>
 </body>
 </html>

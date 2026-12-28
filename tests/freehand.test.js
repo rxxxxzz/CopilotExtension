@@ -727,13 +727,17 @@ test('buildSystemPrompt injects Personal Memory only when enabled; memory tool i
   const prompt = FreeHand.buildSystemPrompt({
     personalMemoryEnabled: true,
     personalProfile: '用户希望用中文回答，先给结论。',
+    nowContext: 'RECENT CONTEXT MARKER: currently open example.com',
+    voicePrompt: 'VOICE STYLE MARKER: keep it short.',
     memoryTool: true
   });
   assert.match(prompt, /Tools: browser, context, memory\./);
   assert.match(prompt, /PERSONAL MEMORY/);
   assert.match(prompt, /用户希望用中文回答，先给结论/);
   assert.match(prompt, /PERSONAL MEMORY TOOL/);
-  assert.match(prompt, /complete new profile/i);
+  assert.match(prompt, /complete new memory/i);
+  assert.match(prompt, /RECENT CONTEXT MARKER/);
+  assert.match(prompt, /VOICE STYLE MARKER/);
 
   const withoutTool = FreeHand.buildSystemPrompt({
     personalMemoryEnabled: true,
@@ -745,6 +749,8 @@ test('buildSystemPrompt injects Personal Memory only when enabled; memory tool i
 
   assert.equal(FreeHand.buildSystemPrompt({ personalMemoryEnabled: false, personalProfile: 'ignored' }), FreeHand.SYSTEM_PROMPT);
   assert.equal(FreeHand.buildSystemPrompt(), FreeHand.SYSTEM_PROMPT);
+  const voiceOnly = FreeHand.buildSystemPrompt({ personalMemoryEnabled: false, voicePrompt: 'VOICE STYLE MARKER: no memory.' });
+  assert.match(voiceOnly, /VOICE STYLE MARKER: no memory\./);
 
   const described = FreeHand.describeToolCall('memory', { content: 'abc' });
   assert.equal(described.tool, 'memory');
@@ -777,6 +783,8 @@ test('runFreeHandAgent offers the memory write tool only with Personal Memory en
     conversation: [{ role: 'user', content: '请记住我喜欢简洁的中文。' }],
     personalMemoryEnabled: true,
     personalProfile: '旧画像',
+    nowContext: 'RECENT CONTEXT: just saw example.com',
+    voicePrompt: 'VOICE STYLE MARKER: short spoken reply',
     executeMemory: async (args) => {
       memoryCalls.push(args);
       return { state: 'done', summary: '更新 Personal Memory', output: JSON.stringify({ ok: true }) };
@@ -791,6 +799,8 @@ test('runFreeHandAgent offers the memory write tool only with Personal Memory en
   assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), ['browser', 'context', 'memory']);
   assert.match(requests[0].messages[0].content, /旧画像/);
   assert.match(requests[0].messages[0].content, /PERSONAL MEMORY TOOL/);
+  assert.match(requests[0].messages[0].content, /just saw example\.com/);
+  assert.match(requests[0].messages[0].content, /VOICE STYLE MARKER/);
   assert.deepEqual(memoryCalls, [{ content: '用户喜欢简洁的中文回答。' }]);
   const toolMessage = requests[1].messages.find((message) => message.role === 'tool');
   assert.match(toolMessage.content, /"ok":true/);
@@ -802,6 +812,8 @@ test('runFreeHandAgent offers the memory write tool only with Personal Memory en
     conversation: [{ role: 'user', content: '不用记忆' }],
     personalMemoryEnabled: false,
     personalProfile: 'should not appear',
+    nowContext: 'neither should this now context',
+    voicePrompt: 'VOICE STYLE MARKER: present without memory',
     executeMemory: async () => ({ state: 'done', output: '{}' }),
     fetchImpl: async (url, init) => {
       noMemoryRequests.push(JSON.parse(init.body));
@@ -814,6 +826,8 @@ test('runFreeHandAgent offers the memory write tool only with Personal Memory en
   });
   assert.deepEqual(noMemoryRequests[0].tools.map((tool) => tool.function.name), ['browser', 'context']);
   assert.ok(!noMemoryRequests[0].messages[0].content.includes('should not appear'));
+  assert.ok(!noMemoryRequests[0].messages[0].content.includes('neither should this now context'));
+  assert.match(noMemoryRequests[0].messages[0].content, /VOICE STYLE MARKER: present without memory/);
 });
 
 test('browser cdp aborts a sendCommand that never settles, reports an error and detaches', async () => {

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>允许使用麦克风 · WebCopilot</title>
+  <link rel="stylesheet" href="settings.css">
+  <style>
+    body {
+      width: auto;
+      max-width: none;
+      min-height: 100vh;
+    }
+
+    .permission-wrap {
+      width: min(560px, calc(100vw - 32px));
+      margin: 48px auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .permission-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.8;
+    }
+
+    .permission-list li {
+      margin: 2px 0;
+    }
+
+    .permission-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .permission-actions .btn.primary {
+      flex: 1 1 220px;
+    }
+
+    .permission-actions .btn.ghost {
+      padding: 9px 14px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="permission-wrap">
+    <header class="hero">
+      <div class="hero-main">
+        <img class="hero-logo" src="images/icon60.png" alt="" width="42" height="42">
+        <div>
+          <h1 style="font-size: 19px;">允许使用麦克风</h1>
+          <p class="hero-subtitle">语音输入由你主动开启，随时可以停止</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>语音输入权限</h2>
+        <span class="card-tag accent" id="micStatus">检查中…</span>
+      </div>
+      <p class="toggle-desc" id="micDesc" style="margin: 0;">正在检查麦克风权限…</p>
+      <ul class="permission-list">
+        <li>语音输入使用浏览器的 Web Speech API（Chrome / Edge）。听写模式只会把文字写入输入框，由你决定是否发送；开启「语音对话模式」后，说完稍停即自动发送，并边生成边逐句朗读、继续聆听。</li>
+        <li>音频会由浏览器的语音识别服务转成文字，可能需要连接浏览器厂商的语音服务。语音对话默认开启「高准确度识别」时，每句录音还会发送给 DeepSeek ASR 复核再替换文字；录音不保存，按音频时长计费，可在设置页关闭。</li>
+        <li>听写时再次点击麦克风即可停止；语音对话时点麦克风可打断朗读或退出，按 Esc 也可退出。</li>
+      </ul>
+      <div class="permission-actions">
+        <button id="grantMicButton" class="btn primary" type="button">允许使用麦克风</button>
+        <button id="closeButton" class="btn ghost" type="button">关闭本页</button>
+      </div>
+      <div id="micPermissionStatus" class="status" role="status"></div>
+      <p class="hint">如果点击后 Chrome 没有弹出授权提示：请点击地址栏左侧的网站信息 / 权限图标，把“麦克风”设为“允许”，然后刷新本页重试。</p>
+    </section>
+
+    <p class="footnote">授权完成后关闭本页，回到侧边栏再次点击麦克风按钮即可。</p>
+  </div>
+  <script src="voice-permission.js"></script>
+</body>
+</html>

@@ -116,23 +116,77 @@
             </span>
             <h2>Personal Memory</h2>
           </div>
-          <span class="card-tag accent">L2 · 个性化</span>
+          <span class="card-tag accent">个性化</span>
         </div>
         <label class="toggle-row" for="personalMemoryEnabled">
           <input type="checkbox" id="personalMemoryEnabled" checked>
           <span class="toggle-copy">
-            <span class="toggle-title">个性化记忆</span>
-            <span class="toggle-desc">一份常驻普通聊天与 FreeHand 的“关于你”的画像。可在侧栏「记忆」里查看、编辑或清空；关闭后不再注入 prompt，也不再提供 memory 更新工具。</span>
+            <span class="toggle-title">Memory · 对话与探索</span>
+            <span class="toggle-desc">一份常驻普通聊天与 FreeHand 的 Memory：关于你、你们说过的话、探索世界时认识的东西。它由你或 FreeHand 的 memory 工具更新，观察不会自动改写它。可在侧栏「记忆」里查看、编辑或清空；关闭后不再注入 prompt，也不再提供 memory 更新工具。</span>
           </span>
         </label>
         <label class="toggle-row" for="personalObservationEnabled">
           <input type="checkbox" id="personalObservationEnabled">
           <span class="toggle-copy">
-            <span class="toggle-title">常驻观察 · L2 实验（默认关闭）</span>
-            <span class="toggle-desc">开启后在本机记录你访问的网站标题、地址（去掉参数与 hash）和停留时长；每天最多一次由模型把观察摘要整理进画像。不读取页面正文、表单或截图；7 天过期，可随时在「记忆」里清除。</span>
+            <span class="toggle-title">观察「此刻」· 实验（默认关闭）</span>
+            <span class="toggle-desc">开启后在本机记录你访问的网站标题、地址（去掉参数与 hash）和停留时长；对话时只把最近最多 3 组活动作为一小块“此刻”上下文（不可信的弱证据）带给模型，不写入画像。不读取页面正文、表单或截图；7 天过期，可随时在「记忆」里清除。</span>
           </span>
         </label>
-        <p class="hint">观察记录只保存在本机；整理时会把观察摘要与当前画像发送给 DeepSeek API。开启观察后扩展图标会显示一个小圆点。</p>
+        <p class="hint">观察记录只保存在本机；开启时最近的标题、站点与停留时长会作为不可信数据随当前请求发送给 DeepSeek API。开启观察后扩展图标会显示一个小圆点。</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title">
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/></svg>
+            </span>
+            <h2>语音输入</h2>
+          </div>
+          <span class="card-tag accent">Web Speech</span>
+        </div>
+        <label class="toggle-row" for="voiceInputEnabled">
+          <input type="checkbox" id="voiceInputEnabled" checked>
+          <span class="toggle-copy">
+            <span class="toggle-title">启用语音输入</span>
+            <span class="toggle-desc">在侧边栏输入框旁显示麦克风按钮；关闭后侧栏隐藏该按钮，不会启动语音识别，也不影响键盘输入。</span>
+          </span>
+        </label>
+        <label class="toggle-row" for="voiceConversationEnabled">
+          <input type="checkbox" id="voiceConversationEnabled">
+          <span class="toggle-copy">
+            <span class="toggle-title">语音对话模式（实验）</span>
+            <span class="toggle-desc">说完根据语气稍停即自动发送，回复边生成边逐句朗读并继续聆听。朗读时点麦克风可打断，Esc 退出。关闭时为听写模式。</span>
+          </span>
+        </label>
+        <label class="toggle-row" for="voiceAsrEnabled">
+          <input type="checkbox" id="voiceAsrEnabled" checked>
+          <span class="toggle-copy">
+            <span class="toggle-title">高准确度识别（DeepSeek ASR）</span>
+            <span class="toggle-desc">语音对话每句说完后，用现有 DeepSeek API Key 把这一句录音再转写一次并替换浏览器结果；按音频时长计费，失败会退回浏览器转写。仅用于语音对话模式。</span>
+          </span>
+        </label>
+        <div class="inline-field">
+          <div class="inline-field-copy">
+            <label for="voiceInputLanguage">识别语言</label>
+            <span class="hint">默认跟随浏览器语言</span>
+          </div>
+          <select id="voiceInputLanguage" aria-label="语音识别语言">
+            <option value="auto">跟随浏览器</option>
+            <option value="zh-CN">中文（普通话）</option>
+            <option value="zh-TW">中文（台湾）</option>
+            <option value="en-US">English (US)</option>
+            <option value="ja-JP">日本語</option>
+          </select>
+        </div>
+        <div class="permission-row">
+          <div class="permission-copy">
+            <span class="toggle-title">麦克风权限</span>
+            <span class="toggle-desc">如果侧栏没有弹出授权提示，打开授权页允许麦克风后再回来重试。</span>
+          </div>
+          <button type="button" id="openVoicePermission" class="btn ghost">打开授权页</button>
+        </div>
+        <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
       </section>
     </main>
 

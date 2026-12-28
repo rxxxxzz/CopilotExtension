@@ -13,6 +13,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const personalMemoryCheckbox = document.getElementById('personalMemoryEnabled');
   const personalObservationCheckbox = document.getElementById('personalObservationEnabled');
   const freehandMaxStepsInput = document.getElementById('freehandMaxSteps');
+  const voiceInputEnabledCheckbox = document.getElementById('voiceInputEnabled');
+  const voiceConversationEnabledCheckbox = document.getElementById('voiceConversationEnabled');
+  const voiceAsrEnabledCheckbox = document.getElementById('voiceAsrEnabled');
+  const voiceInputLanguageSelect = document.getElementById('voiceInputLanguage');
+  const openVoicePermissionButton = document.getElementById('openVoicePermission');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
   const grantPagePermissionButton = document.getElementById('grantPagePermission');
@@ -99,8 +104,39 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function normalizeVoiceLanguage(value) {
+    if (!voiceInputLanguageSelect || typeof value !== 'string') return 'auto';
+    return [...voiceInputLanguageSelect.options].some((option) => option.value === value)
+      ? value
+      : 'auto';
+  }
+
+  function syncVoiceSettingsUi() {
+    if (!voiceInputLanguageSelect || !voiceInputEnabledCheckbox) return;
+    voiceInputLanguageSelect.disabled = !voiceInputEnabledCheckbox.checked;
+    if (voiceConversationEnabledCheckbox) {
+      voiceConversationEnabledCheckbox.disabled = !voiceInputEnabledCheckbox.checked;
+    }
+    if (voiceAsrEnabledCheckbox) {
+      voiceAsrEnabledCheckbox.disabled = !voiceInputEnabledCheckbox.checked ||
+        !(voiceConversationEnabledCheckbox && voiceConversationEnabledCheckbox.checked);
+    }
+  }
+
+  if (voiceInputEnabledCheckbox) {
+    voiceInputEnabledCheckbox.addEventListener('change', syncVoiceSettingsUi);
+  }
+  if (voiceConversationEnabledCheckbox) {
+    voiceConversationEnabledCheckbox.addEventListener('change', syncVoiceSettingsUi);
+  }
+  if (openVoicePermissionButton) {
+    openVoicePermissionButton.addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL('voice-permission.html') });
+    });
+  }
+
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
     }
@@ -116,9 +152,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (freehandAutoApproveCheckbox) freehandAutoApproveCheckbox.checked = Boolean(result.freehandAutoApprove);
     if (personalMemoryCheckbox) personalMemoryCheckbox.checked = result.personalMemoryEnabled !== false;
     if (personalObservationCheckbox) personalObservationCheckbox.checked = Boolean(result.personalObservationEnabled);
+    if (voiceInputEnabledCheckbox) voiceInputEnabledCheckbox.checked = result.voiceInputEnabled !== false;
+    if (voiceConversationEnabledCheckbox) voiceConversationEnabledCheckbox.checked = Boolean(result.voiceConversationEnabled);
+    if (voiceAsrEnabledCheckbox) voiceAsrEnabledCheckbox.checked = result.voiceAsrEnabled !== false;
+    if (voiceInputLanguageSelect) voiceInputLanguageSelect.value = normalizeVoiceLanguage(result.voiceInputLanguage);
     if (freehandMaxStepsInput) {
       freehandMaxStepsInput.value = String(normalizeFreehandMaxSteps(result.freehandMaxSteps));
     }
+    syncVoiceSettingsUi();
     applyProtocolUi(false);
   });
 
@@ -205,6 +246,10 @@ document.addEventListener('DOMContentLoaded', () => {
           freehandAutoApprove: Boolean(freehandAutoApproveCheckbox && freehandAutoApproveCheckbox.checked),
           personalMemoryEnabled: Boolean(personalMemoryCheckbox && personalMemoryCheckbox.checked),
           personalObservationEnabled: Boolean(personalObservationCheckbox && personalObservationCheckbox.checked),
+          voiceInputEnabled: Boolean(voiceInputEnabledCheckbox && voiceInputEnabledCheckbox.checked),
+          voiceConversationEnabled: Boolean(voiceConversationEnabledCheckbox && voiceConversationEnabledCheckbox.checked),
+          voiceAsrEnabled: Boolean(voiceAsrEnabledCheckbox && voiceAsrEnabledCheckbox.checked),
+          voiceInputLanguage: normalizeVoiceLanguage(voiceInputLanguageSelect && voiceInputLanguageSelect.value),
           freehandMaxSteps: maxStepsValue
         }, () => {
           if (chrome.runtime.lastError) {

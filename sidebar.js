@@ -8,12 +8,27 @@ const MAX_WAIT_TIME = 1800000; // 最大等待时间：30分钟
 
 // 禁用输入
 function disableInput() {
+  if (voiceConversationActive && !voiceConversationSubmitting) {
+    stopVoiceConversation();
+  }
+  if (voiceConversationActive) {
+    clearVoiceAutoSendTimer();
+    if (voiceController && voiceController.isActive()) {
+      voiceSuppressIdleNotice = true;
+      voiceController.abort();
+    }
+    voiceAnchor = null;
+    voiceTranscriptText = '';
+  } else {
+    abortVoiceInput(true);
+  }
   if (userInput && sendButton) {
     userInput.disabled = true;
     sendButton.disabled = true;
     userInput.style.cursor = 'not-allowed';
     sendButton.style.cursor = 'not-allowed';
   }
+  setVoiceInputDisabled(true);
 }
 
 // 启用输入
@@ -24,6 +39,7 @@ function enableInput() {
     userInput.style.cursor = 'text';
     sendButton.style.cursor = 'pointer';
   }
+  setVoiceInputDisabled(false);
 }
 
 const messagesContainer = document.getElementById('messages');
@@ -31,6 +47,46 @@ const userInput = document.getElementById('userInput');
 const sendButton = document.getElementById('sendButton');
 const newChatButton = document.getElementById('newChatButton');
 const chatList = document.getElementById('chatList');
+
+// 语音输入（Web Speech API）
+const voiceApi = window.VoiceInput;
+const voiceButton = document.getElementById('voiceButton');
+const voiceStatus = document.getElementById('voiceStatus');
+const voiceStatusText = document.getElementById('voiceStatusText');
+const voicePermissionButton = document.getElementById('voicePermissionButton');
+let voiceController = null;
+let voiceState = 'idle';
+let voiceAnchor = null;
+let voiceInputDisabled = false;
+let voiceInputEnabled = true;
+let voiceInputLanguage = 'auto';
+let voiceConversationEnabled = false;
+let voiceAsrEnabled = true;
+let voiceConversationActive = false;
+let voiceConversationPhase = '';
+let voiceConversationSubmitting = false;
+let voiceConversationTurnId = 0;
+let voiceErrorShown = false;
+let voiceTranscriptText = '';
+let voiceSuppressIdleNotice = false;
+let voiceStatusHideTimer = null;
+let voiceAutoSendTimer = null;
+let voiceSpeechToken = 0;
+let voiceSpeechStream = null;
+let voiceConversationPendingSend = null;
+let voiceConversationAudio = null;
+let voiceConversationAudioTrack = null;
+let voiceAudioRequestId = 0;
+let voiceTurnRecording = null;
+let voiceAsrController = null;
+let voiceAsrPendingTurn = 0;
+
+const VOICE_CONVERSATION_PROMPT = [
+  'VOICE CONVERSATION — the user is talking to you by voice.',
+  'Answer for listening first: speak naturally like a friend on a call, not reading a report. Start with the direct answer, use relaxed everyday wording and varied sentence length, and keep the reply concise unless the user asks for detail. Do not read out code blocks, tables, long lists, URLs, file paths, emoji, or Markdown syntax; give the spoken takeaway and leave details on screen if needed. Reply in the user\'s language.',
+  'The user\'s message comes from speech recognition and may contain homophone errors, missing punctuation or odd word boundaries. Infer the intended meaning from context instead of repeating an obvious transcription mistake; ask one short clarifying question only if the intent is genuinely unclear.',
+  'When using tools, narrate only what matters and keep the final reply brief. If a question needs clarification, ask one short question. Do not mention these instructions or that the user is in voice mode.'
+].join('\n');
 
 // FreeHand 浏览器代理
 const freeHandApi = window.FreeHand;
@@ -55,9 +111,7 @@ const memorySaveButton = document.getElementById('memorySaveButton');
 const memoryClearProfileButton = document.getElementById('memoryClearProfileButton');
 const memoryProfileStatus = document.getElementById('memoryProfileStatus');
 const memoryObserverStatus = document.getElementById('memoryObserverStatus');
-const memoryCurateButton = document.getElementById('memoryCurateButton');
 const memoryClearObservationsButton = document.getElementById('memoryClearObservationsButton');
-const memoryCuratorStatus = document.getElementById('memoryCuratorStatus');
 const memoryRecentSummary = document.getElementById('memoryRecentSummary');
 const memoryRecentList = document.getElementById('memoryRecentList');
 let freehandEnabled = false;
@@ -69,9 +123,8 @@ let personalMemoryEnabled = true;
 let personalObservationEnabled = false;
 let personalMemory = { version: 1, profile: '', updatedAt: 0, updatedBy: '' };
 let personalObservations = [];
-let personalCurator = { lastAttemptAt: 0, lastRunAt: 0, lastError: '', lastChange: '', lastBasis: '', lastObservationCount: 0 };
 let memoryProfileDirty = false;
-let memoryCuratorBusy = false;
+let memoryReflectionQueue = Promise.resolve();
 
 // FreeHand 运行归属：每个侧边栏页面实例一个 id。运行期间在 storage.session 写心跳；
 // 页面重新载入后，内存里的循环已经不存在，但 storage.local 里可能还留着上一条
@@ -84,12 +137,865 @@ const FREEHAND_RUN_KEY_PREFIX = 'freehandActiveRun:';
 const FREEHAND_RUN_HEARTBEAT_MS = 2000;
 const FREEHAND_RUN_STALE_MS = 15000;
 
-// ---- FreeHand UI ----
-
 function shortText(value, max) {
   const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
+
+// ---- Voice input UI ----
+
+function updateVoiceButtonUi() {
+  if (!voiceButton) return;
+  if (!voiceController) {
+    voiceButton.classList.remove('listening');
+    voiceButton.setAttribute('aria-pressed', 'false');
+    voiceButton.setAttribute('aria-label', voiceButton.title || '语音输入不可用');
+    return;
+  }
+  const active = voiceController.isActive() || voiceConversationActive;
+  const stopping = voiceState === 'stopping';
+  let label = active ? (stopping ? '正在完成语音输入' : '停止语音输入') : '开始语音输入';
+  let title = active
+    ? (stopping ? '正在完成语音识别…' : '停止语音输入')
+    : '语音输入：再点一次停止，识别文字会先写入输入框';
+
+  if (voiceConversationActive) {
+    if (voiceConversationPhase === 'speaking') {
+      label = '打断朗读并继续聆听';
+      title = '语音对话中：点一下打断朗读，继续听下一句';
+    } else if (voiceConversationPhase === 'thinking') {
+      label = '结束语音对话';
+      title = '结束语音对话（不会取消正在生成的回答）';
+    } else {
+      label = '结束语音对话';
+      title = '结束语音对话（按 Esc 也可以）';
+    }
+  } else if (!active && voiceConversationEnabled) {
+    label = '开始语音对话';
+    title = '开始语音对话：说完停顿即发送，回复会自动朗读';
+  }
+
+  voiceButton.classList.toggle('listening', active);
+  voiceButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+  voiceButton.setAttribute('aria-label', label);
+  voiceButton.title = title;
+}
+
+function setVoiceInputDisabled(disabled) {
+  voiceInputDisabled = Boolean(disabled);
+  if (!voiceButton) return;
+  voiceButton.disabled = (voiceInputDisabled && !voiceConversationActive) || !voiceController;
+}
+
+function clearVoiceStatusTimer() {
+  if (voiceStatusHideTimer) {
+    clearTimeout(voiceStatusHideTimer);
+    voiceStatusHideTimer = null;
+  }
+}
+
+function hideVoiceStatus() {
+  clearVoiceStatusTimer();
+  if (!voiceStatus) return;
+  voiceStatus.hidden = true;
+  voiceStatus.className = 'voice-status';
+  if (voiceStatusText) voiceStatusText.textContent = '';
+  if (voicePermissionButton) voicePermissionButton.hidden = true;
+}
+
+function setVoiceStatus(message, kind, options) {
+  if (!voiceStatus || !voiceStatusText) return;
+  const settings = options || {};
+  clearVoiceStatusTimer();
+  voiceStatus.className = 'voice-status' + (kind ? ' ' + kind : '');
+  voiceStatusText.textContent = message;
+  voiceStatus.hidden = !message;
+  if (voicePermissionButton) voicePermissionButton.hidden = !settings.showPermission;
+  if (settings.autoHideMs) {
+    voiceStatusHideTimer = setTimeout(() => {
+      voiceStatusHideTimer = null;
+      hideVoiceStatus();
+    }, settings.autoHideMs);
+  }
+}
+
+function clearVoiceAutoSendTimer() {
+  if (voiceAutoSendTimer) {
+    clearTimeout(voiceAutoSendTimer);
+    voiceAutoSendTimer = null;
+  }
+}
+
+function setVoiceConversationPhase(phase) {
+  voiceConversationPhase = phase;
+  if (!voiceConversationActive) return;
+  if (phase === 'listening') {
+    setVoiceStatus('语音对话中 · 正在听，稍停发送', 'active');
+  } else if (phase === 'thinking') {
+    setVoiceStatus('语音对话中 · 正在思考…', 'active');
+  } else if (phase === 'speaking') {
+    setVoiceStatus('语音对话中 · 正在朗读，点麦克风打断', 'active');
+  }
+  updateVoiceButtonUi();
+}
+
+function stopVoiceSpeech() {
+  if (voiceSpeechStream && voiceSpeechStream.resumeTimer) {
+    clearInterval(voiceSpeechStream.resumeTimer);
+    voiceSpeechStream.resumeTimer = null;
+  }
+  voiceSpeechToken++;
+  voiceSpeechStream = null;
+  try {
+    if (window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+      window.speechSynthesis.cancel();
+    }
+  } catch (error) { /* speechSynthesis 不可用时忽略 */ }
+}
+
+function isVoiceSpeechStreamCurrent(stream) {
+  return Boolean(stream && voiceSpeechStream === stream && voiceConversationActive &&
+    voiceConversationTurnId === stream.turnId && stream.token === voiceSpeechToken);
+}
+
+function beginVoiceSpeechStream(turnId) {
+  stopVoiceSpeech();
+  voiceSpeechStream = {
+    turnId: turnId,
+    token: voiceSpeechToken,
+    consumed: '',
+    queue: [],
+    speaking: false,
+    responseDone: false
+  };
+  return voiceSpeechStream;
+}
+
+function failVoiceSpeechStream(stream, message) {
+  if (!isVoiceSpeechStreamCurrent(stream)) return;
+  stopVoiceSpeech();
+  if (voiceConversationActive) stopVoiceConversation();
+  setVoiceStatus(message, 'error');
+}
+
+function maybeFinishVoiceSpeechStream(stream) {
+  if (!isVoiceSpeechStreamCurrent(stream) || !stream.responseDone) return;
+  if (stream.speaking || stream.queue.length) return;
+  startVoiceConversationListening();
+}
+
+function selectVoiceForLanguage(synth, language) {
+  if (!synth || typeof synth.getVoices !== 'function') return null;
+  let voices;
+  try { voices = synth.getVoices(); } catch (error) { return null; }
+  if (!Array.isArray(voices) || !voices.length) return null;
+  const wanted = String(language || '').toLowerCase();
+  const family = wanted.split('-')[0];
+  const exact = voices.filter((voice) => String(voice.lang || '').toLowerCase() === wanted);
+  const sameFamily = voices.filter((voice) => String(voice.lang || '').toLowerCase().split('-')[0] === family);
+  const pool = exact.length ? exact : sameFamily;
+  if (!pool.length) return null;
+  return pool.find((voice) => /natural|neural|online|premium|enhanced/i.test(String(voice.name || '')))
+    || pool.find((voice) => /google/i.test(String(voice.name || '')))
+    || pool[0];
+}
+
+function takeVoiceSpeechUtterance(stream) {
+  let text = '';
+  while (stream.queue.length) {
+    const next = stream.queue[0];
+    if (text && text.length + next.length > 160) break;
+    stream.queue.shift();
+    text = text ? voiceApi.joinVoiceText(text, next) : next;
+  }
+  return text;
+}
+
+function startVoiceSpeechHeartbeat(stream) {
+  if (stream.resumeTimer) return;
+  stream.resumeTimer = setInterval(() => {
+    if (!isVoiceSpeechStreamCurrent(stream)) {
+      clearInterval(stream.resumeTimer);
+      stream.resumeTimer = null;
+      return;
+    }
+    try {
+      const synth = window.speechSynthesis;
+      if (synth && typeof synth.resume === 'function') synth.resume();
+    } catch (error) { /* ignore */ }
+  }, 8000);
+}
+
+function pumpVoiceSpeechStream(stream) {
+  if (!isVoiceSpeechStreamCurrent(stream) || stream.speaking) return;
+  const text = takeVoiceSpeechUtterance(stream);
+  if (!text) {
+    if (stream.responseDone) maybeFinishVoiceSpeechStream(stream);
+    return;
+  }
+  const synth = window.speechSynthesis;
+  const Utterance = window.SpeechSynthesisUtterance;
+  if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+    failVoiceSpeechStream(stream, '当前浏览器不支持语音朗读，语音对话已结束。');
+    return;
+  }
+
+  let utterance;
+  try {
+    utterance = new Utterance(text);
+  } catch (error) {
+    failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
+    return;
+  }
+  stream.speaking = true;
+  setVoiceConversationPhase('speaking');
+  let settled = false;
+  const finish = (ok) => {
+    if (settled) return;
+    settled = true;
+    if (!isVoiceSpeechStreamCurrent(stream)) return;
+    stream.speaking = false;
+    if (!ok) {
+      failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
+      return;
+    }
+    if (stream.queue.length) {
+      pumpVoiceSpeechStream(stream);
+      return;
+    }
+    if (stream.responseDone) {
+      maybeFinishVoiceSpeechStream(stream);
+    } else if (voiceConversationPhase === 'speaking') {
+      setVoiceConversationPhase('thinking');
+    }
+  };
+  const language = configuredVoiceLanguage();
+  utterance.lang = language;
+  const voice = selectVoiceForLanguage(synth, language);
+  if (voice) utterance.voice = voice;
+  utterance.onend = () => finish(true);
+  utterance.onerror = () => finish(false);
+  try {
+    synth.speak(utterance);
+  } catch (error) {
+    stream.speaking = false;
+    failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
+    return;
+  }
+  startVoiceSpeechHeartbeat(stream);
+  try {
+    if (typeof synth.resume === 'function') synth.resume();
+  } catch (error) { /* ignore */ }
+}
+
+function queueVoiceSpeechChunks(stream, chunks) {
+  if (!isVoiceSpeechStreamCurrent(stream) || !chunks.length) return;
+  const synth = window.speechSynthesis;
+  const Utterance = window.SpeechSynthesisUtterance;
+  if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+    failVoiceSpeechStream(stream, '当前浏览器不支持语音朗读，语音对话已结束。');
+    return;
+  }
+  for (const chunk of chunks) stream.queue.push(chunk);
+  setVoiceConversationPhase('speaking');
+  pumpVoiceSpeechStream(stream);
+}
+
+function feedVoiceReplyStream(content, flush) {
+  const stream = voiceSpeechStream;
+  if (!isVoiceSpeechStreamCurrent(stream)) return;
+  const clean = voiceApi.markdownForSpeech(content || '');
+  let consumed = stream.consumed;
+  if (!clean.startsWith(consumed)) {
+    let common = 0;
+    const limit = Math.min(clean.length, consumed.length);
+    while (common < limit && clean[common] === consumed[common]) common++;
+    consumed = clean.slice(0, common);
+    stream.consumed = consumed;
+  }
+  const delta = clean.slice(consumed.length);
+  if (!delta) return;
+  const result = voiceApi.takeSpeechChunks(delta, Boolean(flush));
+  stream.consumed += delta.slice(0, result.consumedLength);
+  if (result.chunks.length) queueVoiceSpeechChunks(stream, result.chunks);
+}
+
+function scheduleVoiceConversationAutoSend() {
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  if (voiceConversationSubmitting || voiceInputDisabled) return;
+  if (!userInput.value.trim()) return;
+  clearVoiceAutoSendTimer();
+  const delay = voiceApi.conversationPauseMs(userInput.value.trim());
+  setVoiceStatus('语音对话中 · 即将发送…（继续说可继续）', 'active');
+  voiceAutoSendTimer = setTimeout(() => {
+    voiceAutoSendTimer = null;
+    void submitVoiceConversationTurn();
+  }, delay);
+}
+
+function cancelVoiceConversationAudio() {
+  voiceAudioRequestId++;
+  const stream = voiceConversationAudio;
+  voiceConversationAudio = null;
+  voiceConversationAudioTrack = null;
+  if (!stream) return;
+  try {
+    const tracks = typeof stream.getTracks === 'function' ? stream.getTracks() : [];
+    for (const track of tracks) {
+      try { track.stop(); } catch (error) { /* ignore */ }
+    }
+  } catch (error) { /* ignore */ }
+}
+
+async function prepareVoiceConversationAudio() {
+  cancelVoiceConversationAudio();
+  const requestId = voiceAudioRequestId;
+  const media = navigator.mediaDevices;
+  if (!media || typeof media.getUserMedia !== 'function') return null;
+  try {
+    const stream = await media.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: false
+    });
+    if (requestId !== voiceAudioRequestId || !voiceConversationActive) {
+      try { stream.getTracks().forEach((track) => track.stop()); } catch (error) { /* ignore */ }
+      return null;
+    }
+    voiceConversationAudio = stream;
+    const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : stream.getTracks();
+    voiceConversationAudioTrack = tracks && tracks.length ? tracks[0] : null;
+    return voiceConversationAudioTrack;
+  } catch (error) {
+    // In a side panel the browser may not show a microphone prompt. Fall back
+    // to SpeechRecognition's own capture, which will surface its normal
+    // not-allowed error and the permission page.
+    return null;
+  }
+}
+
+function cancelVoiceTurnRecording() {
+  const session = voiceTurnRecording;
+  voiceTurnRecording = null;
+  if (!session) return;
+  try {
+    session.recorder.ondataavailable = null;
+    session.recorder.onstop = null;
+    if (session.recorder.state !== 'inactive') session.recorder.stop();
+  } catch (error) { /* ignore */ }
+}
+
+function startVoiceTurnRecording() {
+  cancelVoiceTurnRecording();
+  if (!voiceAsrEnabled || !voiceConversationActive || !voiceConversationAudio) return;
+  const Recorder = window.MediaRecorder;
+  if (typeof Recorder !== 'function') return;
+  let mimeType = '';
+  const candidates = ['audio/wav', 'audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm'];
+  for (const candidate of candidates) {
+    try {
+      if (typeof Recorder.isTypeSupported === 'function' && Recorder.isTypeSupported(candidate)) {
+        mimeType = candidate;
+        break;
+      }
+    } catch (error) { /* try the next format */ }
+  }
+  let recorder;
+  try {
+    recorder = mimeType ? new Recorder(voiceConversationAudio, { mimeType }) : new Recorder(voiceConversationAudio);
+  } catch (error) {
+    return;
+  }
+  const session = { recorder: recorder, chunks: [] };
+  recorder.ondataavailable = (event) => {
+    const data = event && event.data;
+    if (data && data.size) session.chunks.push(data);
+  };
+  try {
+    recorder.start();
+  } catch (error) {
+    return;
+  }
+  voiceTurnRecording = session;
+}
+
+function stopVoiceTurnRecording() {
+  const session = voiceTurnRecording;
+  if (!session) return null;
+  voiceTurnRecording = null;
+  const recorder = session.recorder;
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+      } catch (error) { /* ignore */ }
+      if (!session.chunks.length) {
+        resolve(null);
+        return;
+      }
+      const type = recorder.mimeType || session.chunks[0].type || '';
+      resolve(new Blob(session.chunks, { type: type }));
+    };
+    recorder.onstop = finish;
+    timer = setTimeout(finish, 1500);
+    try {
+      if (recorder.state === 'inactive') finish();
+      else recorder.stop();
+    } catch (error) {
+      finish();
+    }
+  });
+}
+
+async function voiceRecordingToWavBlob(blob) {
+  if (!blob || !blob.size) return null;
+  const type = String(blob.type || '').toLowerCase();
+  if (type.includes('wav')) return blob;
+  if (type.includes('ogg')) return blob;
+  const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+  if (typeof AudioContextCtor !== 'function') return null;
+  let context = null;
+  try {
+    context = new AudioContextCtor({ sampleRate: 16000 });
+    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    if (!buffer || !buffer.length) return null;
+    if (buffer.duration > 120) return null;
+    const mono = new Float32Array(buffer.length);
+    const channels = Math.max(1, Math.min(2, buffer.numberOfChannels || 1));
+    for (let channel = 0; channel < channels; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let i = 0; i < data.length; i++) mono[i] += data[i] / channels;
+    }
+    const wav = voiceApi.encodePcm16Wav(mono, buffer.sampleRate);
+    if (wav.byteLength > 8 * 1024 * 1024) return null;
+    return new Blob([wav], { type: 'audio/wav' });
+  } catch (error) {
+    return null;
+  } finally {
+    try { if (context && typeof context.close === 'function') context.close(); } catch (error) { /* ignore */ }
+  }
+}
+
+async function requestVoiceTranscription(blob) {
+  if (!voiceAsrEnabled || !blob || !blob.size) return '';
+  const apiKey = await new Promise((resolve) => {
+    chrome.storage.sync.get(['deepseekApiKey'], (result) => {
+      resolve(result && typeof result.deepseekApiKey === 'string' ? result.deepseekApiKey : '');
+    });
+  });
+  if (!apiKey) return '';
+  const controller = new AbortController();
+  voiceAsrController = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const form = new FormData();
+    form.append('file', blob, 'voice.wav');
+    const response = await fetch('https://api.deepseek.com/v1/tools/asr', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      body: form,
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      console.warn('WebCopilot: DeepSeek ASR unavailable, keeping browser transcript:', response.status);
+      return '';
+    }
+    const payload = await response.json();
+    return payload && typeof payload.text === 'string' ? payload.text.trim() : '';
+  } catch (error) {
+    if (!error || error.name !== 'AbortError') {
+      console.warn('WebCopilot: DeepSeek ASR failed, keeping browser transcript:', error);
+    }
+    return '';
+  } finally {
+    clearTimeout(timeout);
+    if (voiceAsrController === controller) voiceAsrController = null;
+  }
+}
+
+async function transcribeVoiceRecording(recordingPromise) {
+  if (!voiceAsrEnabled || !recordingPromise) return '';
+  const recorded = await recordingPromise;
+  const wav = await voiceRecordingToWavBlob(recorded);
+  if (!wav || wav.size > 8 * 1024 * 1024) return '';
+  return requestVoiceTranscription(wav);
+}
+
+function stopVoiceConversation() {
+  if (!voiceConversationActive) return false;
+  voiceConversationActive = false;
+  voiceConversationPhase = '';
+  voiceConversationTurnId++;
+  clearVoiceAutoSendTimer();
+  cancelVoiceTurnRecording();
+  if (voiceAsrController) {
+    voiceAsrController.abort();
+    voiceAsrController = null;
+  }
+  if (voiceAsrPendingTurn) {
+    voiceAsrPendingTurn = 0;
+    voiceConversationSubmitting = false;
+    enableInput();
+  }
+  stopVoiceSpeech();
+  cancelVoiceConversationAudio();
+  if (voiceController && voiceController.isActive()) {
+    voiceSuppressIdleNotice = true;
+    voiceController.abort();
+  }
+  voiceAnchor = null;
+  voiceTranscriptText = '';
+  hideVoiceStatus();
+  voiceErrorShown = false;
+  updateVoiceButtonUi();
+  setVoiceInputDisabled(voiceInputDisabled);
+  return true;
+}
+
+async function startVoiceConversation() {
+  if (!voiceController || !voiceInputEnabled || !voiceConversationEnabled || voiceInputDisabled) return;
+  if (voiceController.isActive()) abortVoiceInput(true);
+  voiceConversationActive = true;
+  const turnId = ++voiceConversationTurnId;
+  voiceConversationSubmitting = false;
+  setVoiceConversationPhase('listening');
+  setVoiceStatus('语音对话中 · 正在准备麦克风…', 'active');
+  await prepareVoiceConversationAudio();
+  if (!voiceConversationActive || voiceConversationTurnId !== turnId) return;
+  startVoiceInput();
+}
+
+function startVoiceConversationListening() {
+  if (!voiceConversationActive) return;
+  if (!voiceInputEnabled || !voiceConversationEnabled || voiceInputDisabled) {
+    stopVoiceConversation();
+    return;
+  }
+  if (voiceSpeechStream && voiceSpeechStream.resumeTimer) {
+    clearInterval(voiceSpeechStream.resumeTimer);
+    voiceSpeechStream.resumeTimer = null;
+  }
+  voiceSpeechStream = null;
+  setVoiceConversationPhase('listening');
+  startVoiceInput();
+}
+
+function interruptVoiceConversationSpeech() {
+  if (!voiceConversationActive || voiceConversationPhase !== 'speaking') return;
+  const resumeTurnId = ++voiceConversationTurnId;
+  stopVoiceSpeech();
+  const pending = voiceConversationPendingSend;
+  if (pending) {
+    voiceConversationPhase = 'listening';
+    setVoiceStatus('语音对话中 · 正在回到聆听…', 'active');
+    updateVoiceButtonUi();
+    if (currentController) currentController.abort();
+    const resume = () => {
+      if (!voiceConversationActive || voiceConversationTurnId !== resumeTurnId) return;
+      startVoiceConversationListening();
+    };
+    pending.then(resume, resume);
+    return;
+  }
+  startVoiceConversationListening();
+}
+
+async function submitVoiceConversationTurn() {
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  const message = userInput.value.trim();
+  if (!message) return;
+
+  const turnId = ++voiceConversationTurnId;
+  const messageCountBefore = messages.length;
+  clearVoiceAutoSendTimer();
+  setVoiceConversationPhase('thinking');
+  const recordingPromise = stopVoiceTurnRecording();
+  if (voiceController && voiceController.isActive()) {
+    voiceSuppressIdleNotice = true;
+    voiceController.abort();
+  }
+
+  if (recordingPromise) {
+    voiceConversationSubmitting = true;
+    disableInput();
+    voiceAsrPendingTurn = turnId;
+    setVoiceStatus('语音对话中 · 正在校准识别…', 'active');
+    let refined = '';
+    try {
+      refined = await transcribeVoiceRecording(recordingPromise);
+    } catch (error) {
+      console.warn('WebCopilot: 语音识别校准失败，使用浏览器转写:', error);
+    }
+    if (turnId !== voiceConversationTurnId || !voiceConversationActive) return;
+    voiceAsrPendingTurn = 0;
+    if (refined && userInput.value.trim() === message) {
+      userInput.value = refined;
+      voiceTranscriptText = refined;
+      try { userInput.setSelectionRange(refined.length, refined.length); } catch (error) { /* ignore */ }
+    }
+    enableInput();
+  }
+
+  beginVoiceSpeechStream(turnId);
+  voiceConversationSubmitting = true;
+  const pendingSend = sendMessage();
+  voiceConversationPendingSend = pendingSend;
+  try {
+    await pendingSend;
+  } catch (error) {
+    console.error('WebCopilot: 语音对话发送失败:', error);
+  } finally {
+    voiceConversationSubmitting = false;
+    if (voiceConversationPendingSend === pendingSend) voiceConversationPendingSend = null;
+  }
+
+  if (!voiceConversationActive || turnId !== voiceConversationTurnId) return;
+  const last = messages[messages.length - 1];
+  if (messages.length < messageCountBefore + 2 || !last || last.type !== 'assistant' ||
+      !last.status || last.status.type !== 'success' ||
+      !String(last.content || '').trim()) {
+    stopVoiceConversation();
+    return;
+  }
+
+  const stream = voiceSpeechStream;
+  if (!isVoiceSpeechStreamCurrent(stream) || stream.turnId !== turnId) return;
+  feedVoiceReplyStream(last.content, true);
+  if (!isVoiceSpeechStreamCurrent(stream)) return;
+  stream.responseDone = true;
+  maybeFinishVoiceSpeechStream(stream);
+}
+
+function handleVoiceStateChange(state, previousState) {
+  voiceState = state;
+  updateVoiceButtonUi();
+
+  if (voiceConversationActive) {
+    if (state === 'starting') {
+      voiceErrorShown = false;
+      setVoiceStatus('语音对话中 · 正在启动麦克风…', 'active');
+      return;
+    }
+    if (state === 'listening') {
+      setVoiceConversationPhase('listening');
+      return;
+    }
+    if (state === 'stopping') {
+      setVoiceStatus('语音对话中 · 正在完成这一句…', 'active');
+      return;
+    }
+    if (state === 'idle') {
+      voiceAnchor = null;
+      if (voiceConversationPhase === 'listening') {
+        if (userInput.value.trim()) {
+          scheduleVoiceConversationAutoSend();
+        } else if (!voiceAutoSendTimer) {
+          stopVoiceConversation();
+          setVoiceStatus('没有听到内容，语音对话已结束。', '', { autoHideMs: 3000 });
+        }
+      }
+    }
+    return;
+  }
+
+  if (state === 'starting') {
+    voiceErrorShown = false;
+    setVoiceStatus('正在启动语音识别…', 'active');
+    return;
+  }
+  if (state === 'listening') {
+    setVoiceStatus('正在聆听… 再点一次麦克风停止', 'active');
+    return;
+  }
+  if (state === 'stopping') {
+    setVoiceStatus('正在完成语音识别…', 'active');
+    return;
+  }
+  if (state !== 'idle') return;
+
+  voiceAnchor = null;
+  if (voiceSuppressIdleNotice) {
+    voiceSuppressIdleNotice = false;
+    hideVoiceStatus();
+  } else if (!voiceErrorShown) {
+    if (voiceTranscriptText.trim()) {
+      setVoiceStatus('语音输入已停止，请检查文字后发送。', '', { autoHideMs: 3000 });
+    } else if (previousState !== 'idle') {
+      setVoiceStatus('没有识别到语音，可以再试一次。', '', { autoHideMs: 3000 });
+    }
+  }
+  voiceTranscriptText = '';
+}
+
+function startVoiceInput() {
+  if (!voiceController || !voiceInputEnabled || voiceInputDisabled || voiceController.isActive()) return;
+
+  voiceErrorShown = false;
+  voiceTranscriptText = '';
+  voiceSuppressIdleNotice = false;
+  hideVoiceStatus();
+
+  const value = userInput.value;
+  const start = typeof userInput.selectionStart === 'number' ? userInput.selectionStart : value.length;
+  const end = typeof userInput.selectionEnd === 'number' ? userInput.selectionEnd : start;
+  const safeStart = Math.max(0, Math.min(value.length, start));
+  const safeEnd = Math.max(safeStart, Math.min(value.length, end));
+  voiceAnchor = {
+    before: value.slice(0, safeStart),
+    after: value.slice(safeEnd)
+  };
+
+  let track = null;
+  if (voiceConversationActive && voiceConversationAudioTrack &&
+      voiceConversationAudioTrack.readyState !== 'ended') {
+    track = voiceConversationAudioTrack;
+  }
+  if (!voiceController.start(track || undefined)) {
+    voiceAnchor = null;
+    return;
+  }
+  if (voiceConversationActive) startVoiceTurnRecording();
+}
+
+function applyVoiceTranscriptText(text) {
+  if (!voiceAnchor) return;
+  const nextValue = voiceApi.composeVoiceDraft(voiceAnchor, text);
+  if (userInput.value !== nextValue) userInput.value = nextValue;
+  const caret = voiceApi.joinVoiceText(voiceAnchor.before, text).length;
+  try {
+    userInput.setSelectionRange(caret, caret);
+  } catch (error) {
+    // A detached or temporarily disabled textarea can reject selection changes.
+  }
+}
+
+function handleVoiceTranscript(transcript) {
+  if (!voiceAnchor) return;
+  const text = transcript && transcript.text ? String(transcript.text) : '';
+  if (!text) {
+    if (voiceConversationActive) clearVoiceAutoSendTimer();
+    return;
+  }
+  voiceTranscriptText = text;
+  applyVoiceTranscriptText(text);
+
+  if (voiceConversationActive && voiceConversationPhase === 'listening') {
+    if (transcript && transcript.interimText && transcript.interimText.trim()) {
+      if (voiceAutoSendTimer) {
+        clearVoiceAutoSendTimer();
+        setVoiceConversationPhase('listening');
+      }
+    } else {
+      scheduleVoiceConversationAutoSend();
+    }
+  }
+}
+
+function handleVoiceError(error) {
+  if (voiceConversationActive) stopVoiceConversation();
+  voiceErrorShown = true;
+  const message = error && error.message ? error.message : '语音识别失败，请稍后重试。';
+  setVoiceStatus(message, 'error', {
+    showPermission: Boolean(error && error.permissionDenied)
+  });
+}
+
+function abortVoiceInput(clearStatus) {
+  const active = Boolean(voiceController && voiceController.isActive());
+  if (active) {
+    voiceSuppressIdleNotice = true;
+    voiceAnchor = null;
+    voiceTranscriptText = '';
+    voiceController.abort();
+  } else {
+    voiceSuppressIdleNotice = false;
+  }
+  voiceAnchor = null;
+  voiceTranscriptText = '';
+  voiceErrorShown = false;
+  if (clearStatus) hideVoiceStatus();
+  return active;
+}
+
+function normalizeVoiceLanguageSetting(value) {
+  if (!voiceApi || value == null || value === 'auto') return 'auto';
+  return voiceApi.normalizeLanguage(value) || 'auto';
+}
+
+function configuredVoiceLanguage() {
+  if (voiceApi && voiceInputLanguage !== 'auto') {
+    const language = voiceApi.normalizeLanguage(voiceInputLanguage);
+    if (language) return language;
+  }
+  return voiceApi ? voiceApi.browserLanguage(window) : '';
+}
+
+function setupVoiceInput() {
+  if (!voiceButton) return;
+  const RecognitionCtor = voiceApi && voiceApi.getSpeechRecognition(window);
+  if (!RecognitionCtor) {
+    voiceController = null;
+    voiceButton.hidden = true;
+    voiceButton.disabled = true;
+    voiceButton.title = '当前浏览器不支持语音识别（请使用 Chrome 或 Edge）';
+    updateVoiceButtonUi();
+    return;
+  }
+
+  voiceController = voiceApi.createController({
+    RecognitionCtor: RecognitionCtor,
+    lang: configuredVoiceLanguage(),
+    onStateChange: handleVoiceStateChange,
+    onTranscript: handleVoiceTranscript,
+    onError: handleVoiceError
+  });
+  updateVoiceButtonUi();
+  setVoiceInputDisabled(voiceInputDisabled);
+}
+
+function applyVoiceSettings() {
+  if (!voiceApi || !voiceButton) return;
+  if (!voiceApi.getSpeechRecognition(window)) {
+    if (voiceConversationActive) stopVoiceConversation();
+    abortVoiceInput(true);
+    voiceController = null;
+    voiceButton.hidden = true;
+    voiceButton.disabled = true;
+    voiceButton.title = '当前浏览器不支持语音识别（请使用 Chrome 或 Edge）';
+    updateVoiceButtonUi();
+    return;
+  }
+
+  if (!voiceInputEnabled) {
+    if (voiceConversationActive) stopVoiceConversation();
+    abortVoiceInput(true);
+    voiceButton.hidden = true;
+    return;
+  }
+
+  if (!voiceConversationEnabled && voiceConversationActive) stopVoiceConversation();
+
+  const language = configuredVoiceLanguage();
+  if (!voiceController || voiceController.getLanguage() !== language) {
+    if (voiceConversationActive) stopVoiceConversation();
+    if (voiceController && voiceController.isActive()) abortVoiceInput(true);
+    setupVoiceInput();
+  }
+  voiceButton.hidden = false;
+  updateVoiceButtonUi();
+  setVoiceInputDisabled(voiceInputDisabled);
+}
+
+// ---- FreeHand UI ----
 
 function setFreehandUi() {
   freehandToggleButton.classList.toggle('active', freehandEnabled);
@@ -191,7 +1097,7 @@ async function reconcileInterruptedFreehandRuns() {
   return changed;
 }
 
-// ---- Personal Memory：一份画像 + L2 常驻观察（background.js 采集、每日 curator 整理） ----
+// ---- Personal Memory：一份画像 + 观察日志在请求时拼出的“此刻”上下文 ----
 
 function memoryTimeText(ts) {
   if (!ts) return '';
@@ -200,18 +1106,6 @@ function memoryTimeText(ts) {
   } catch (error) {
     return '';
   }
-}
-
-function normalizeCuratorUiState(raw) {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  return {
-    lastAttemptAt: Number(source.lastAttemptAt) || 0,
-    lastRunAt: Number(source.lastRunAt) || 0,
-    lastError: typeof source.lastError === 'string' ? source.lastError : '',
-    lastChange: typeof source.lastChange === 'string' ? source.lastChange : '',
-    lastBasis: typeof source.lastBasis === 'string' ? source.lastBasis : '',
-    lastObservationCount: Number(source.lastObservationCount) || 0
-  };
 }
 
 function updateMemoryProfileCount() {
@@ -223,7 +1117,7 @@ function updateMemoryProfileCount() {
 function setPersonalMemoryUi() {
   if (freehandMemoryButton) {
     freehandMemoryButton.textContent = personalMemory.profile ? '记忆 ●' : '记忆';
-    freehandMemoryButton.title = '查看 Personal Memory：它眼中的你';
+    freehandMemoryButton.title = '查看 Memory：它记得的';
     const open = Boolean(memoryPanel && !memoryPanel.hidden);
     freehandMemoryButton.classList.toggle('memory-open', open);
     freehandMemoryButton.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -231,7 +1125,7 @@ function setPersonalMemoryUi() {
   if (memoryPanelMeta) {
     memoryPanelMeta.textContent = !personalMemoryEnabled
       ? 'Personal Memory 已关闭'
-      : (personalObservationEnabled ? 'L2 · 观察中' : '它眼中的你');
+      : (personalObservationEnabled ? '此刻 · 观察中' : '你 · 对话 · 世界');
   }
 }
 
@@ -272,35 +1166,14 @@ function renderMemoryRecentObservations() {
   }
 }
 
-function renderPersonalCuratorStatus() {
+function renderPersonalObserverStatus() {
   if (memoryObserverStatus) {
     memoryObserverStatus.textContent = personalObservationEnabled
-      ? `观察：开 · 本地 ${personalObservations.length} 条`
+      ? `观察：开 · 本地 ${personalObservations.length} 条 · 会在对话里带入此刻`
       : `观察：关 · 本地 ${personalObservations.length} 条`;
   }
-  if (memoryCuratorStatus) {
-    let status = '';
-    if (!personalMemoryEnabled) {
-      status = 'Personal Memory 已关闭（设置页可开启）。';
-    } else if (memoryCuratorBusy) {
-      status = '正在整理观察…';
-    } else if (personalCurator.lastError) {
-      status = `上次整理失败：${personalCurator.lastError}`;
-    } else if (personalCurator.lastRunAt) {
-      status = `上次整理：${memoryTimeText(personalCurator.lastRunAt)} · ${personalCurator.lastObservationCount} 条观察`;
-      if (personalCurator.lastChange) status += `\n${personalCurator.lastChange}`;
-    } else if (personalObservationEnabled) {
-      status = '还没有整理过。每天最多整理一次。';
-    } else {
-      status = '观察关闭。打开设置页的“常驻观察”后，每天整理一次。';
-    }
-    memoryCuratorStatus.textContent = status;
-  }
-  if (memoryCurateButton) {
-    memoryCurateButton.disabled = memoryCuratorBusy || !personalObservations.length;
-  }
   if (memoryClearObservationsButton) {
-    memoryClearObservationsButton.disabled = memoryCuratorBusy || !personalObservations.length;
+    memoryClearObservationsButton.disabled = !personalObservations.length;
   }
   if (memoryClearProfileButton) {
     memoryClearProfileButton.disabled = !personalMemory.profile;
@@ -314,14 +1187,14 @@ function renderPersonalMemoryUi() {
     }
     if (memoryProfileInput) updateMemoryProfileCount();
     if (memoryProfileUpdated) {
-      const sourceLabels = { user: '你编辑', model: 'FreeHand 更新', curator: '观察整理' };
+      const sourceLabels = { user: '你编辑', model: 'FreeHand 更新', curator: '旧版观察整理' };
       const source = sourceLabels[personalMemory.updatedBy] || '尚未写入';
       const when = memoryTimeText(personalMemory.updatedAt);
       memoryProfileUpdated.textContent = when ? `${source} · ${when}` : source;
     }
     renderMemoryRecentObservations();
   }
-  renderPersonalCuratorStatus();
+  renderPersonalObserverStatus();
   setPersonalMemoryUi();
 }
 
@@ -335,31 +1208,107 @@ function savePersonalMemoryState() {
   });
 }
 
-function sendPersonalCuratorRequest() {
+function currentPageForMemory() {
   return new Promise((resolve) => {
+    if (!personalObservationEnabled) {
+      resolve(null);
+      return;
+    }
     try {
-      chrome.runtime.sendMessage({ action: 'personal-memory-curate' }, (response) => {
+      chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
         if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-        } else {
-          resolve(response || { ok: false, error: '后台没有响应' });
+          resolve(null);
+          return;
         }
+        const tab = tabs && tabs[0];
+        resolve(tab ? personalMemoryApi.tabSnapshot(tab) : null);
       });
     } catch (error) {
-      resolve({ ok: false, error: error && error.message ? error.message : String(error) });
+      resolve(null);
     }
   });
 }
 
-function refreshPersonalMemoryFromStorage() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(['personalMemory', 'personalObservations', 'personalCurator'], (result) => {
-      personalMemory = personalMemoryApi.normalizePersonalMemory(result.personalMemory);
-      personalObservations = personalMemoryApi.trimObservations(result.personalObservations, Date.now());
-      personalCurator = normalizeCuratorUiState(result.personalCurator);
-      renderPersonalMemoryUi();
-      resolve();
+// “此刻”不是新的存储：近期对话（已有的 chats）总是可带；观察日志只在 opt-in 时带。
+// 关闭 Personal Memory 时严格为空。
+async function buildNowContextForRequest() {
+  if (!personalMemoryEnabled) return '';
+  const now = Date.now();
+  const parts = [];
+  const dialogue = personalMemoryApi.buildDialoguePrompt(chats, {
+    now: now,
+    currentChatId: currentChatId
+  });
+  if (dialogue) parts.push(dialogue);
+  if (personalObservationEnabled) {
+    const currentPage = await currentPageForMemory();
+    const nowPrompt = personalMemoryApi.buildNowPrompt(personalObservations, {
+      now: now,
+      currentPage: currentPage
     });
+    if (nowPrompt) parts.push(nowPrompt);
+  }
+  return parts.join('\n\n');
+}
+
+// 大壮的自我迭代：一次成功的对话之后，给它一次机会用同一模型、同一份 Memory
+// 决定是否值得更新。返回 null 就不改；不读浏览观察、不跑定时任务。
+async function requestMemoryReflection(apiSettings, apiKey, userText, assistantText) {
+  const messages = personalMemoryApi.buildMemoryReflectionMessages({
+    profile: personalMemory.profile,
+    user: userText,
+    assistant: assistantText
+  });
+  const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: apiSettings.apiModel || 'deepseek-chat',
+      messages: messages,
+      temperature: 0.2,
+      max_tokens: 1600,
+      stream: false
+    })
+  });
+  if (!response.ok) return null;
+  const payload = await response.json();
+  const content = payload && payload.choices && payload.choices[0] && payload.choices[0].message
+    ? payload.choices[0].message.content
+    : '';
+  const parsed = personalMemoryApi.parseMemoryReflectionResponse(content);
+  return parsed.ok ? parsed : null;
+}
+
+function scheduleMemoryReflection(apiSettings, apiKey, userText, assistantText) {
+  if (!personalMemoryEnabled || !apiKey || !userText || !assistantText) return;
+  const baseUpdatedAt = personalMemory.updatedAt;
+  memoryReflectionQueue = memoryReflectionQueue.then(async () => {
+    if (!personalMemoryEnabled || !isExtensionContextValid()) return;
+    // 排队期间用户保存/清空了 Memory：这次反思作废，不覆盖用户的决定。
+    if (personalMemory.updatedAt !== baseUpdatedAt) return;
+    try {
+      const parsed = await requestMemoryReflection(apiSettings, apiKey, userText, assistantText);
+      if (!parsed || !parsed.memory || !personalMemoryEnabled) return;
+      // 反思期间用户（或其他侧栏）改过 Memory：不要覆盖它。
+      if (personalMemory.updatedAt !== baseUpdatedAt) return;
+      if (parsed.memory === personalMemory.profile) return;
+      personalMemory = {
+        ...personalMemory,
+        profile: parsed.memory,
+        updatedAt: Date.now(),
+        updatedBy: 'model'
+      };
+      memoryProfileDirty = false;
+      await savePersonalMemoryState();
+      renderPersonalMemoryUi();
+    } catch (error) {
+      console.warn('WebCopilot: memory reflection skipped:', error);
+    }
+  }).catch((error) => {
+    console.warn('WebCopilot: memory reflection queue error:', error);
   });
 }
 
@@ -383,25 +1332,6 @@ async function clearMemoryProfile() {
   await savePersonalMemoryState();
   if (memoryProfileStatus) memoryProfileStatus.textContent = '画像已清空';
   renderPersonalMemoryUi();
-}
-
-async function requestPersonalCurator() {
-  if (memoryCuratorBusy) return;
-  memoryCuratorBusy = true;
-  renderPersonalCuratorStatus();
-  if (memoryProfileStatus) memoryProfileStatus.textContent = '正在整理观察…';
-  const result = await sendPersonalCuratorRequest();
-  memoryCuratorBusy = false;
-  if (memoryProfileStatus) {
-    if (result.ok) {
-      memoryProfileStatus.textContent = '已整理并更新 Personal Memory';
-    } else if (result.skipped) {
-      memoryProfileStatus.textContent = result.error || '暂时不用整理';
-    } else {
-      memoryProfileStatus.textContent = `整理失败：${result.error || '未知错误'}`;
-    }
-  }
-  await refreshPersonalMemoryFromStorage();
 }
 
 async function clearPersonalObservations() {
@@ -452,10 +1382,6 @@ if (memorySaveButton) {
 
 if (memoryClearProfileButton) {
   memoryClearProfileButton.addEventListener('click', () => { void clearMemoryProfile(); });
-}
-
-if (memoryCurateButton) {
-  memoryCurateButton.addEventListener('click', () => { void requestPersonalCurator(); });
 }
 
 if (memoryClearObservationsButton) {
@@ -695,6 +1621,8 @@ function generateId() {
 
 // 创建新对话
 function createNewChat() {
+  stopVoiceConversation();
+  abortVoiceInput(true);
   const chatId = generateId();
   const chat = {
     id: chatId,
@@ -711,6 +1639,8 @@ function createNewChat() {
 
 // 切换到指定对话
 function switchToChat(chatId) {
+  stopVoiceConversation();
+  abortVoiceInput(true);
   currentChatId = chatId;
   const chat = chats.find(c => c.id === chatId);
   if (chat) {
@@ -781,10 +1711,9 @@ function loadChats() {
     }
   });
 
-  chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate', 'personalMemory', 'personalObservations', 'personalCurator'], async (result) => {
+  chrome.storage.local.get(['chats', 'currentChatId', 'tabId', 'pendingTranslate', 'personalMemory', 'personalObservations'], async (result) => {
     personalMemory = personalMemoryApi.normalizePersonalMemory(result.personalMemory);
     personalObservations = personalMemoryApi.trimObservations(result.personalObservations, Date.now());
-    personalCurator = normalizeCuratorUiState(result.personalCurator);
     if (result.chats && result.chats.length > 0) {
       chats = result.chats;
       // 只有当存储的标签页ID与当前标签页ID匹配时，才使用存储的currentChatId
@@ -1059,6 +1988,9 @@ async function updateStreamContent(chatId, content, status = null) {
           if (status) {
             updateMessageStatus(messageDiv, status.text, status.type);
           }
+        }
+        if (isVoiceSpeechStreamCurrent(voiceSpeechStream)) {
+          feedVoiceReplyStream(content, false);
         }
       }
       
@@ -1392,7 +2324,7 @@ function parseStreamLine(apiSettings, line) {
 
 // FreeHand 浏览器代理：一个用户回合内运行“模型 → 工具 → 模型”的循环，
 // 工具调用/步骤展示与普通聊天的消息/状态保存共用同一套 UI 数据结构。
-async function runFreehandTurn(apiSettings, apiKey, conversation) {
+async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, voicePrompt) {
   const chatId = currentChatId;
   const messageElement = await addMessage('', 'assistant');
   loadingMessageElement = messageElement;
@@ -1451,6 +2383,8 @@ async function runFreehandTurn(apiSettings, apiKey, conversation) {
       }),
       personalMemoryEnabled: personalMemoryEnabled,
       personalProfile: personalMemory.profile,
+      nowContext: nowContext || '',
+      voicePrompt: voicePrompt || '',
       executeMemory: personalMemoryEnabled ? (args) => {
         const raw = String(args && args.content != null ? args.content : '').trim();
         if (!raw) {
@@ -1603,6 +2537,8 @@ async function sendMessage() {
     if (!apiKey) {
       throw new Error('尚未配置 API Key，请右键点击扩展图标，选择"选项"进行设置');
     }
+    const nowContext = await buildNowContextForRequest();
+    const voicePrompt = voiceConversationSubmitting ? VOICE_CONVERSATION_PROMPT : '';
 
     // FreeHand 浏览器代理：模型通过工具调用读取/操作网页（目前只支持 DeepSeek Chat Completions）
     if (apiSettings.freehandEnabled) {
@@ -1614,7 +2550,7 @@ async function sendMessage() {
           content: msg.content || ''
         });
       }
-      await runFreehandTurn(apiSettings, apiKey, conversation);
+      await runFreehandTurn(apiSettings, apiKey, conversation, nowContext, voicePrompt);
       return;
     }
 
@@ -1647,9 +2583,13 @@ async function sendMessage() {
       console.log('WebCopilot: 正在连接服务器...');
       await updateStatus(currentChatId, currentMessage, `正在连接服务器...（第 ${retryCount + 1} 次尝试）`);
       
-      const personalPrompt = personalMemoryEnabled && personalMemory.profile
-        ? personalMemoryApi.buildProfilePrompt(personalMemory.profile)
-        : '';
+      const personalPrompt = [
+        personalMemoryEnabled && personalMemory.profile
+          ? personalMemoryApi.buildProfilePrompt(personalMemory.profile)
+          : '',
+        nowContext,
+        voicePrompt
+      ].filter(Boolean).join('\n\n');
       const apiRequest = buildApiRequest(apiSettings, apiKey, messageHistory, personalPrompt);
       const response = await fetch(apiRequest.url, {
         method: 'POST',
@@ -1795,6 +2735,10 @@ async function sendMessage() {
         }
       }
     }
+
+    if (personalMemoryEnabled && currentMessage.trim() && message.trim()) {
+      scheduleMemoryReflection(apiSettings, apiKey, message, currentMessage);
+    }
   } catch (error) {
     console.error('WebCopilot: 对话错误:', error);
     if (loadingMessageElement) {
@@ -1814,6 +2758,62 @@ userInput.addEventListener('keypress', (e) => {
     e.preventDefault();
     sendMessage();
   }
+});
+userInput.addEventListener('input', () => {
+  if (voiceConversationActive) {
+    stopVoiceConversation();
+    return;
+  }
+  if (voiceController && voiceController.isActive()) {
+    abortVoiceInput(true);
+  } else {
+    voiceErrorShown = false;
+    hideVoiceStatus();
+  }
+});
+
+voiceButton.addEventListener('click', () => {
+  if (!voiceController || !voiceInputEnabled) return;
+  if (voiceConversationActive) {
+    if (voiceConversationPhase === 'speaking') {
+      interruptVoiceConversationSpeech();
+    } else {
+      stopVoiceConversation();
+    }
+    return;
+  }
+  if (voiceController.isActive()) {
+    const state = voiceController.getState();
+    if (state === 'starting') {
+      abortVoiceInput(true);
+    } else if (state === 'listening') {
+      voiceController.stop();
+      userInput.focus();
+    }
+    return;
+  }
+  if (voiceInputDisabled) return;
+  if (voiceConversationEnabled) {
+    startVoiceConversation();
+  } else {
+    startVoiceInput();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && voiceConversationActive) {
+    event.preventDefault();
+    stopVoiceConversation();
+  }
+});
+
+voicePermissionButton.addEventListener('click', () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('voice-permission.html') });
+});
+
+window.addEventListener('pagehide', () => {
+  stopVoiceConversation();
+  abortVoiceInput(false);
 });
 
 newChatButton.addEventListener('click', createNewChat);
@@ -1859,7 +2859,7 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
       }
     }
 
-    // Personal Memory / L2 观察日志 / curator 状态（background 或另一个侧边栏更新）
+    // Personal Memory / 观察日志（background 或另一个侧边栏更新）
     if (changes.personalMemory) {
       personalMemory = personalMemoryApi.normalizePersonalMemory(changes.personalMemory.newValue);
       renderPersonalMemoryUi();
@@ -1867,10 +2867,6 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     if (changes.personalObservations) {
       personalObservations = personalMemoryApi.trimObservations(changes.personalObservations.newValue, Date.now());
       renderPersonalMemoryUi();
-    }
-    if (changes.personalCurator) {
-      personalCurator = normalizeCuratorUiState(changes.personalCurator.newValue);
-      renderPersonalCuratorStatus();
     }
   }
 
@@ -1900,6 +2896,27 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync' && changes.personalObservationEnabled) {
     personalObservationEnabled = Boolean(changes.personalObservationEnabled.newValue);
     renderPersonalMemoryUi();
+  }
+  if (namespace === 'sync' && (changes.voiceInputEnabled || changes.voiceInputLanguage || changes.voiceConversationEnabled)) {
+    if (changes.voiceInputEnabled) {
+      voiceInputEnabled = changes.voiceInputEnabled.newValue !== false;
+    }
+    if (changes.voiceInputLanguage) {
+      voiceInputLanguage = normalizeVoiceLanguageSetting(changes.voiceInputLanguage.newValue);
+    }
+    if (changes.voiceConversationEnabled) {
+      voiceConversationEnabled = Boolean(changes.voiceConversationEnabled.newValue);
+    }
+    applyVoiceSettings();
+  }
+  if (namespace === 'sync' && changes.voiceAsrEnabled) {
+    voiceAsrEnabled = changes.voiceAsrEnabled.newValue !== false;
+    if (!voiceAsrEnabled) {
+      cancelVoiceTurnRecording();
+    } else if (voiceConversationActive && voiceConversationPhase === 'listening' &&
+               voiceController && voiceController.isActive()) {
+      startVoiceTurnRecording();
+    }
   }
 });
 
@@ -2027,11 +3044,15 @@ document.head.appendChild(style);
 // 初始化
 setFreehandUi();
 setPersonalMemoryUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled'], (result) => {
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
   personalMemoryEnabled = result.personalMemoryEnabled !== false;
   personalObservationEnabled = Boolean(result.personalObservationEnabled);
+  voiceInputEnabled = result.voiceInputEnabled !== false;
+  voiceInputLanguage = normalizeVoiceLanguageSetting(result.voiceInputLanguage);
+  voiceConversationEnabled = Boolean(result.voiceConversationEnabled);
+  voiceAsrEnabled = result.voiceAsrEnabled !== false;
   const savedMaxSteps = Number(result.freehandMaxSteps);
   freehandMaxSteps = Number.isInteger(savedMaxSteps) && savedMaxSteps >= 1 && savedMaxSteps <= 1000
     ? savedMaxSteps
@@ -2040,5 +3061,6 @@ chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoA
   setFreehandCdpUi(freehandCdpEnabled);
   setFreehandAutoApproveUi(Boolean(result.freehandAutoApprove));
   renderPersonalMemoryUi();
+  applyVoiceSettings();
 });
 loadChats();

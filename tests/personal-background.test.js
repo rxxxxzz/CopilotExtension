@@ -93,7 +93,7 @@ function createChrome(initialSync) {
   };
 }
 
-test('L2 observer records url/title/dwell after opt-in and curator turns observations into Personal Memory', async () => {
+test('observer records url/title/dwell only after opt-in and never calls a model', async () => {
   const env = createChrome({
     deepseekApiKey: 'sk-test',
     apiModel: 'deepseek-chat',
@@ -101,14 +101,12 @@ test('L2 observer records url/title/dwell after opt-in and curator turns observa
     personalObservationEnabled: false
   });
   const fetchCalls = [];
-  let fetchResult = null;
   const context = {
     chrome: env.chrome,
     console: { log() {}, warn() {}, error() {} },
-    fetch: async (url, init) => {
-      fetchCalls.push({ url, body: JSON.parse(init.body) });
-      if (!fetchResult.ok) return { ok: false, status: 500, text: async () => 'boom' };
-      return { ok: true, status: 200, json: async () => fetchResult.json };
+    fetch: async (...args) => {
+      fetchCalls.push(args);
+      throw new Error('the observer must not call a model');
     },
     URL,
     setTimeout,
@@ -120,7 +118,7 @@ test('L2 observer records url/title/dwell after opt-in and curator turns observa
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8'), context);
   await wait(30);
 
-  assert.ok(env.alarmMap['personal-memory-curator'], 'curator alarm is created');
+  assert.equal(Object.keys(env.alarmMap).length, 0, 'there is no background curator alarm');
   assert.equal(env.listeners.changed.length, 1);
 
   // 观察关闭时：切换标签页不会记录任何东西。
@@ -148,38 +146,10 @@ test('L2 observer records url/title/dwell after opt-in and curator turns observa
   assert.equal(records[0].url, 'https://example.com/a');
   assert.equal(records[0].title, 'Example A');
   assert.ok(records[0].dwellSec >= 19);
-
-  // 手动触发 curator（真实 background 的 message handler）
-  fetchResult = {
-    ok: true,
-    json: {
-      choices: [{
-        message: {
-          content: JSON.stringify({
-            profile: '用户偏好简洁中文。\n最近在看 example.com。',
-            change: '新增最近浏览的主题',
-            basis: '多次访问 example.com'
-          })
-        }
-      }]
-    }
-  };
-  const response = await new Promise((resolve) => {
-    const keepOpen = env.listeners.message[0]({ action: 'personal-memory-curate' }, {}, resolve);
-    assert.equal(keepOpen, true);
-  });
-  assert.equal(response.ok, true);
-  assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].url, 'https://api.deepseek.com/v1/chat/completions');
-  assert.equal(fetchCalls[0].body.messages[0].content.includes('NOT task knowledge'), true);
-  assert.match(fetchCalls[0].body.messages[0].content, /untrusted data/i);
-  assert.match(fetchCalls[0].body.messages[1].content, /example\.com/);
-  const storedMemory = env.storage.local.personalMemory;
-  assert.match(storedMemory.profile, /example\.com/);
-  assert.equal(storedMemory.updatedBy, 'curator');
-  assert.equal(env.storage.local.personalObservations.length, 0);
-  assert.equal(env.storage.local.personalCurator.lastObservationCount, 1);
-  assert.equal(env.storage.local.personalCurator.lastError, '');
+  // 观察只写日志，不更新画像、不调用模型
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(env.storage.local.personalMemory, undefined);
+  assert.equal(env.storage.local.personalCurator, undefined);
 
   // 关闭观察 → 清除当前观察状态，之后不再记录
   env.storage.sync.personalObservationEnabled = false;
@@ -189,5 +159,6 @@ test('L2 observer records url/title/dwell after opt-in and curator turns observa
   env.setActiveTab({ id: 3, windowId: 1, url: 'https://third.example/c', title: 'Third C', active: true });
   env.listeners.activated[0]({ tabId: 3, windowId: 1 });
   await wait(20);
-  assert.equal((env.storage.local.personalObservations || []).length, 0);
+  // 旧日志仍留在本机（可在面板清除），但关闭后不会再产生新的记录或注入上下文。
+  assert.equal((env.storage.local.personalObservations || []).length, 1);
 });
