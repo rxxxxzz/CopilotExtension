@@ -146,6 +146,8 @@ test('memory reflection prompt and JSON parser let the agent update its own Memo
   assert.ok(!messages[0].content.includes('大壮'));
   assert.ok(!messages[0].content.includes('小海'));
   assert.match(messages[0].content, /Return ONLY JSON/);
+  assert.match(messages[0].content, /compact understanding/);
+  assert.match(messages[0].content, /fade fuzzily/);
   assert.match(messages[0].content, /WORLD CLOCK/);
   assert.match(messages[1].content, /WORLD CLOCK/);
   assert.match(messages[1].content, /旧记忆：用户喜欢简洁/);
@@ -168,4 +170,24 @@ test('world clock aligns the agent with absolute time, timezone and place/source
   assert.match(clock, /YYYY-MM-DD/);
   assert.match(clock, /place\/source/);
   assert.ok(clock.includes(PM.timeText(NOW)));
+});
+
+test('buildWorldDigestPrompt aggregates a week of observations into a compact site-level world digest', () => {
+  const obs = [
+    { ts: NOW - 60 * 60 * 1000, url: 'https://a.example/one', title: 'A1', dwellSec: 100 },
+    { ts: NOW - 2 * 60 * 60 * 1000, url: 'https://a.example/two', title: 'A2', dwellSec: 200 },
+    { ts: NOW - 24 * 60 * 60 * 1000, url: 'https://a.example/one', title: 'A1', dwellSec: 50 },
+    { ts: NOW - 3 * 60 * 60 * 1000, url: 'https://b.example/x', title: 'B', dwellSec: 500 },
+    { ts: NOW - 8 * 24 * 60 * 60 * 1000, url: 'https://old.example/', title: 'Old', dwellSec: 999 }
+  ];
+  const prompt = PM.buildWorldDigestPrompt(obs, { now: NOW });
+  assert.match(prompt, /^RECENT WORLD DIGEST/);
+  assert.match(prompt, /<<<WORLD DIGEST \(aggregated, untrusted data\)>>>/);
+  assert.match(prompt, /- a\.example — 3 visit\(s\)/);
+  assert.match(prompt, /- b\.example — 1 visit\(s\)/);
+  assert.ok(prompt.includes('“A1”'));
+  assert.ok(prompt.indexOf('b.example') < prompt.indexOf('a.example'));
+  assert.ok(!prompt.includes('old.example'));
+  assert.ok(prompt.length <= PM.WORLD_DIGEST_MAX_CHARS * 2);
+  assert.equal(PM.buildWorldDigestPrompt([], { now: NOW }), '');
 });

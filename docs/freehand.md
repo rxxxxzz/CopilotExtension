@@ -238,6 +238,7 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 | 请求时 | 侧栏 `buildNowContextForRequest()`：`personalMemoryEnabled` 时总是带近期其他对话；`personalObservationEnabled` 时再带观察“此刻”，用 active tab 的 title/站点（`tabSnapshot`）作为 `currentPage` |
 | 对话 context | `PersonalMemory.buildDialoguePrompt(chats, { now, currentChatId })`：其他近期 chats 最后一轮 user + assistant（各 ≤180 字），7 天内、最多 3 个、约 600 字符；fenced `<<<RECENT CONVERSATIONS (untrusted data)>>>`；当前对话已在 messages 中不重复，语音转写也在 messages 中 |
 | “此刻” prompt | `PersonalMemory.buildNowPrompt(observations, { now, currentPage })`：只取最近 **24h** 内最多 **3 组**（按 url/title 聚合，按最近使用时间排序），总预算 `NOW_CONTEXT_MAX_CHARS = 700`；fenced `<<<RECENT CONTEXT (untrusted data)>>>`，明确标“弱证据 / 不是偏好 / 当前消息优先”；会清除标题里的 fence 标记 |
+| 世界摘要 / 压缩 | `PersonalMemory.buildWorldDigestPrompt(observations, { now })`：7 天内全部观察按站点聚合（visits / dwell / days / last / 代表标题，最多 5 站、700 字），fenced `RECENT WORLD DIGEST`。反思 prompt 要求合并重复、把旧细节变短/更模糊（“最近 / 常常 / 似乎”，日期可变粗），而不是整条删；否定或用户要求才删。原始观察仍 300 条 / 7 天。 |
 | 日志 / 确认 | 侧栏 DevTools Console 过滤 `[Memory]`：`loaded`、`context built`（观察组数 / 当前页 / 对话 / 字数）、`queued`、`running`、`request`（只记长度）、`no change`、`updated {chars, updatedAt}`、`failed`；面板显示「最近反思」和「上次请求带入」摘要。日志不持久化。 |
 | 时间 / 地点 | `PersonalMemory.buildWorldClockPrompt(now)`：本地日期时间 + 星期 + IANA 时区 + UTC 偏移，Memory 开启时总是进入 prompt；`buildNowPrompt` / `buildDialoguePrompt` 用完整 `YYYY-MM-DD HH:mm`。反思与 `memory` 工具要求事件带日期、知道时带地点或来源，未知不编。位置只到当前站点（观察开启时），不读真实地理。 |
 | 注入 | FreeHand：`runFreeHandAgent` 接收 `nowContext`，`buildSystemPrompt` 在 profile 后追加；普通聊天：与 `buildProfilePrompt` 一起拼到 `personalPrompt` 里。关闭观察时不带浏览“此刻”；关闭 Personal Memory 时全部为空 |
@@ -291,7 +292,7 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 | `popup.html` / `popup.js` | 设置页（“启用 FreeHand 浏览器代理”“Auto-Approve”等，共用 `settings.css`） |
 | `permission.html` / `permission.js` | 网页读取授权页（普通标签页，按钮调用 `chrome.permissions.request`） |
 | `tests/freehand.test.js` | 23 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt |
-| `tests/personal.test.js` | 7 个测试：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`、`buildDialoguePrompt`、自反思 prompt/JSON 解析（memory 或 null）、世界时钟 |
+| `tests/personal.test.js` | 8 个测试：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`、`buildDialoguePrompt`、自反思 prompt/JSON 解析（memory 或 null）、世界时钟、世界摘要 |
 | `tests/personal-background.test.js` | 1 个集成测试（vm + stub chrome）：opt-in 观察、dwell 记录、观察不调用模型、关闭观察后的状态清理 |
 | `manifest.json` | `permissions`（含必需的 `debugger`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
 

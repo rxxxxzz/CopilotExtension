@@ -12,7 +12,7 @@ function disableInput() {
     stopVoiceConversation();
   }
   if (voiceConversationActive) {
-    clearVoiceAutoSendTimer();
+    clearVoiceAutoSendTimer('disableInput');
     if (voiceController && voiceController.isActive()) {
       voiceSuppressIdleNotice = true;
       voiceController.abort();
@@ -62,6 +62,7 @@ let voiceInputEnabled = true;
 let voiceInputLanguage = 'auto';
 let voiceConversationEnabled = false;
 let voiceAsrEnabled = true;
+let voiceTtsVoice = 'browser';
 let voiceConversationActive = false;
 let voiceConversationPhase = '';
 let voiceConversationSubmitting = false;
@@ -80,6 +81,43 @@ let voiceAudioRequestId = 0;
 let voiceTurnRecording = null;
 let voiceAsrController = null;
 let voiceAsrPendingTurn = 0;
+let voiceAsrDraft = null;
+let voiceTurnTrace = null;
+const voiceMetricsHistory = [];
+window.getVoiceMetrics = () => voiceMetricsHistory.slice();
+const voiceDebugLog = [];
+const VOICE_DEBUG_LOG_LIMIT = 300;
+let voiceDebugSequence = 0;
+
+function voiceDebug(event, details) {
+  const entry = Object.assign({
+    seq: ++voiceDebugSequence,
+    t: Math.round(performance.now()),
+    at: Date.now(),
+    event: event
+  }, details || {});
+  voiceDebugLog.push(entry);
+  if (voiceDebugLog.length > VOICE_DEBUG_LOG_LIMIT) voiceDebugLog.shift();
+  try { console.info('[voice-debug]', event, entry); } catch (error) { /* ignore */ }
+}
+
+function voiceDebugState() {
+  return {
+    active: voiceConversationActive,
+    phase: voiceConversationPhase,
+    submitting: voiceConversationSubmitting,
+    inputDisabled: voiceInputDisabled,
+    timer: Boolean(voiceAutoSendTimer),
+    chars: userInput.value.trim().length,
+    anchor: Boolean(voiceAnchor),
+    recording: Boolean(voiceTurnRecording),
+    state: voiceController ? voiceController.getState() : 'none',
+    draft: voiceAsrDraft ? Boolean(voiceAsrDraft.settled) : false
+  };
+}
+window.getVoiceDebugLog = () => voiceDebugLog.slice();
+window.dumpVoiceDebugLog = () => JSON.stringify(voiceDebugLog);
+let voiceDeepSeekSpeech = null;
 
 const VOICE_CONVERSATION_PROMPT = [
   'VOICE CONVERSATION — the user is talking to you by voice.',
@@ -167,7 +205,7 @@ function updateVoiceButtonUi() {
   if (voiceConversationActive) {
     if (voiceConversationPhase === 'speaking') {
       label = '打断朗读并继续聆听';
-      title = '语音对话中：点一下打断朗读，继续听下一句';
+      title = '语音对话中：点一下或按空格打断朗读，继续听下一句';
     } else if (voiceConversationPhase === 'thinking') {
       label = '结束语音对话';
       title = '结束语音对话（不会取消正在生成的回答）';
@@ -224,11 +262,42 @@ function setVoiceStatus(message, kind, options) {
   }
 }
 
-function clearVoiceAutoSendTimer() {
+function clearVoiceAutoSendTimer(reason) {
   if (voiceAutoSendTimer) {
     clearTimeout(voiceAutoSendTimer);
     voiceAutoSendTimer = null;
+    voiceDebug('timer.clear', Object.assign(voiceDebugState(), { reason: reason || 'unknown' }));
   }
+}
+
+function newVoiceTurnTrace() {
+  return {
+    finalAt: 0, endpointAt: 0, sendAt: 0,
+    firstTextAt: 0, firstAudioAt: 0,
+    asrMs: 0, asrReplaced: false, ttsProvider: '',
+    finished: false
+  };
+}
+
+function finishVoiceTurnTrace() {
+  const trace = voiceTurnTrace;
+  if (!trace || trace.finished) return;
+  trace.finished = true;
+  const elapsed = (from, to) => (from && to ? Math.max(0, Math.round(to - from)) : null);
+  const provider = trace.ttsProvider || (voiceTtsVoice === 'browser' ? 'browser' : 'deepseek-' + voiceTtsVoice);
+  const summary = {
+    at: new Date().toISOString(),
+    tts: provider,
+    asrMs: Math.round(trace.asrMs || 0),
+    asrReplaced: Boolean(trace.asrReplaced),
+    finalToSendMs: elapsed(trace.finalAt, trace.sendAt),
+    finalToFirstTextMs: elapsed(trace.finalAt, trace.firstTextAt),
+    finalToFirstAudioMs: elapsed(trace.finalAt, trace.firstAudioAt),
+    finalToDoneMs: elapsed(trace.finalAt, performance.now())
+  };
+  voiceMetricsHistory.push(summary);
+  if (voiceMetricsHistory.length > 20) voiceMetricsHistory.shift();
+  console.info('WebCopilot: voice latency', summary);
 }
 
 function setVoiceConversationPhase(phase) {
@@ -239,7 +308,7 @@ function setVoiceConversationPhase(phase) {
   } else if (phase === 'thinking') {
     setVoiceStatus('语音对话中 · 正在思考…', 'active');
   } else if (phase === 'speaking') {
-    setVoiceStatus('语音对话中 · 正在朗读，点麦克风打断', 'active');
+    setVoiceStatus('语音对话中 · 正在朗读，点麦克风或按空格打断', 'active');
   }
   updateVoiceButtonUi();
 }
@@ -251,6 +320,7 @@ function stopVoiceSpeech() {
   }
   voiceSpeechToken++;
   voiceSpeechStream = null;
+  stopDeepSeekSpeech();
   try {
     if (window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
       window.speechSynthesis.cancel();
@@ -286,6 +356,7 @@ function failVoiceSpeechStream(stream, message) {
 function maybeFinishVoiceSpeechStream(stream) {
   if (!isVoiceSpeechStreamCurrent(stream) || !stream.responseDone) return;
   if (stream.speaking || stream.queue.length) return;
+  finishVoiceTurnTrace();
   startVoiceConversationListening();
 }
 
@@ -331,25 +402,158 @@ function startVoiceSpeechHeartbeat(stream) {
   }, 8000);
 }
 
+function stopDeepSeekSpeech() {
+  const playback = voiceDeepSeekSpeech;
+  voiceDeepSeekSpeech = null;
+  if (!playback) return;
+  try { playback.controller.abort(); } catch (error) { /* ignore */ }
+  try { if (playback.reader && typeof playback.reader.cancel === 'function') void playback.reader.cancel(); } catch (error) { /* ignore */ }
+  for (const source of playback.sources) {
+    try { source.onended = null; source.stop(); } catch (error) { /* ignore */ }
+  }
+  playback.sources.clear();
+  try { if (playback.context && playback.context.state !== 'closed') playback.context.close(); } catch (error) { /* ignore */ }
+}
+
+function markVoiceFirstAudio(provider) {
+  if (!voiceTurnTrace) return;
+  if (!voiceTurnTrace.firstAudioAt) voiceTurnTrace.firstAudioAt = performance.now();
+  voiceTurnTrace.ttsProvider = provider;
+}
+
+function speakBrowserUtterance(stream, text, finish) {
+  const synth = window.speechSynthesis;
+  const Utterance = window.SpeechSynthesisUtterance;
+  if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+    finish(false);
+    return;
+  }
+  let utterance;
+  try {
+    utterance = new Utterance(text);
+  } catch (error) {
+    finish(false);
+    return;
+  }
+  const language = configuredVoiceLanguage();
+  utterance.lang = language;
+  const voice = selectVoiceForLanguage(synth, language);
+  if (voice) utterance.voice = voice;
+  utterance.onstart = () => markVoiceFirstAudio('browser');
+  utterance.onend = () => finish(true);
+  utterance.onerror = () => finish(false);
+  try {
+    synth.speak(utterance);
+  } catch (error) {
+    finish(false);
+    return;
+  }
+  startVoiceSpeechHeartbeat(stream);
+  try {
+    if (typeof synth.resume === 'function') synth.resume();
+  } catch (error) { /* ignore */ }
+}
+
+async function speakDeepSeekUtterance(stream, text, voiceId, finish, fallback) {
+  const apiKey = await readDeepSeekApiKey();
+  if (!isVoiceSpeechStreamCurrent(stream)) return;
+  if (!apiKey) {
+    fallback();
+    return;
+  }
+  const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+  if (typeof AudioContextCtor !== 'function') {
+    fallback();
+    return;
+  }
+  const controller = new AbortController();
+  const playback = { controller, reader: null, context: null, sources: new Set(), nextStart: 0, reading: true, gotAudio: false };
+  voiceDeepSeekSpeech = playback;
+  try {
+    const response = await fetch('https://api.deepseek.com/v1/tools/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+      body: JSON.stringify({ text, voice_id: voiceId, format: 'pcm', filter_markdown: false }),
+      signal: controller.signal
+    });
+    if (!response.ok || !response.body) throw new Error('DeepSeek TTS ' + response.status);
+    const context = new AudioContextCtor();
+    playback.context = context;
+    try { await context.resume(); } catch (error) { /* state checked below */ }
+    if (context.state !== 'running') throw new Error('audio context unavailable');
+    const reader = response.body.getReader();
+    playback.reader = reader;
+    let tail = null;
+    const maybeComplete = () => {
+      if (voiceDeepSeekSpeech !== playback) return;
+      if (playback.reading || playback.sources.size) return;
+      voiceDeepSeekSpeech = null;
+      try { context.close(); } catch (error) { /* ignore */ }
+      if (!playback.gotAudio) {
+        fallback();
+        return;
+      }
+      finish(true);
+    };
+    while (true) {
+      const read = await reader.read();
+      if (!isVoiceSpeechStreamCurrent(stream) || voiceDeepSeekSpeech !== playback) return;
+      if (read.done) break;
+      let bytes = read.value;
+      if (!bytes || !bytes.length) continue;
+      if (tail) {
+        const merged = new Uint8Array(bytes.length + 1);
+        merged[0] = tail;
+        merged.set(bytes, 1);
+        bytes = merged;
+        tail = null;
+      }
+      if (bytes.length % 2) {
+        tail = bytes[bytes.length - 1];
+        bytes = bytes.slice(0, -1);
+      }
+      if (!bytes.length) continue;
+      const samples = new Float32Array(bytes.length / 2);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
+      const buffer = context.createBuffer(1, samples.length, 24000);
+      buffer.copyToChannel(samples, 0);
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      const startAt = Math.max(context.currentTime + 0.04, playback.nextStart || 0);
+      playback.nextStart = startAt + buffer.duration;
+      playback.sources.add(source);
+      if (!playback.gotAudio) markVoiceFirstAudio('deepseek-' + voiceId);
+      playback.gotAudio = true;
+      source.onended = () => {
+        if (voiceDeepSeekSpeech !== playback) return;
+        playback.sources.delete(source);
+        maybeComplete();
+      };
+      source.start(startAt);
+    }
+    playback.reading = false;
+    maybeComplete();
+  } catch (error) {
+    if (controller.signal.aborted || !isVoiceSpeechStreamCurrent(stream) || voiceDeepSeekSpeech !== playback) return;
+    console.warn('WebCopilot: DeepSeek TTS failed, using browser speech:', error);
+    voiceDeepSeekSpeech = null;
+    try { if (playback.reader) void playback.reader.cancel(); } catch (ignore) { /* ignore */ }
+    for (const source of playback.sources) {
+      try { source.onended = null; source.stop(); } catch (ignore) { /* ignore */ }
+    }
+    playback.sources.clear();
+    try { if (playback.context && playback.context.state !== 'closed') playback.context.close(); } catch (ignore) { /* ignore */ }
+    fallback();
+  }
+}
+
 function pumpVoiceSpeechStream(stream) {
   if (!isVoiceSpeechStreamCurrent(stream) || stream.speaking) return;
   const text = takeVoiceSpeechUtterance(stream);
   if (!text) {
     if (stream.responseDone) maybeFinishVoiceSpeechStream(stream);
-    return;
-  }
-  const synth = window.speechSynthesis;
-  const Utterance = window.SpeechSynthesisUtterance;
-  if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
-    failVoiceSpeechStream(stream, '当前浏览器不支持语音朗读，语音对话已结束。');
-    return;
-  }
-
-  let utterance;
-  try {
-    utterance = new Utterance(text);
-  } catch (error) {
-    failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
     return;
   }
   stream.speaking = true;
@@ -374,30 +578,19 @@ function pumpVoiceSpeechStream(stream) {
       setVoiceConversationPhase('thinking');
     }
   };
-  const language = configuredVoiceLanguage();
-  utterance.lang = language;
-  const voice = selectVoiceForLanguage(synth, language);
-  if (voice) utterance.voice = voice;
-  utterance.onend = () => finish(true);
-  utterance.onerror = () => finish(false);
-  try {
-    synth.speak(utterance);
-  } catch (error) {
-    stream.speaking = false;
-    failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
-    return;
+  if (voiceTtsVoice === 'stella' || voiceTtsVoice === 'tide') {
+    speakDeepSeekUtterance(stream, text, voiceTtsVoice, finish, () => speakBrowserUtterance(stream, text, finish));
+  } else {
+    speakBrowserUtterance(stream, text, finish);
   }
-  startVoiceSpeechHeartbeat(stream);
-  try {
-    if (typeof synth.resume === 'function') synth.resume();
-  } catch (error) { /* ignore */ }
 }
 
 function queueVoiceSpeechChunks(stream, chunks) {
   if (!isVoiceSpeechStreamCurrent(stream) || !chunks.length) return;
   const synth = window.speechSynthesis;
   const Utterance = window.SpeechSynthesisUtterance;
-  if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+  const useDeepSeek = voiceTtsVoice === 'stella' || voiceTtsVoice === 'tide';
+  if (!useDeepSeek && (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function')) {
     failVoiceSpeechStream(stream, '当前浏览器不支持语音朗读，语音对话已结束。');
     return;
   }
@@ -426,16 +619,44 @@ function feedVoiceReplyStream(content, flush) {
 }
 
 function scheduleVoiceConversationAutoSend() {
-  if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
-  if (voiceConversationSubmitting || voiceInputDisabled) return;
-  if (!userInput.value.trim()) return;
-  clearVoiceAutoSendTimer();
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening') {
+    voiceDebug('schedule.skip', Object.assign(voiceDebugState(), { reason: 'not-listening' }));
+    return;
+  }
+  if (voiceConversationSubmitting || voiceInputDisabled) {
+    voiceDebug('schedule.skip', Object.assign(voiceDebugState(), {
+      reason: voiceConversationSubmitting ? 'submitting' : 'input-disabled'
+    }));
+    return;
+  }
+  if (!userInput.value.trim()) {
+    voiceDebug('schedule.skip', Object.assign(voiceDebugState(), { reason: 'empty-input' }));
+    return;
+  }
+  if (voiceAsrDraft && !voiceAsrDraft.settled) {
+    // The input still shows the browser's draft. Arm the countdown only after
+    // the ASR text is written back, so refining and sending never coincide.
+    clearVoiceAutoSendTimer('asr-pending');
+    voiceDebug('schedule.skip', Object.assign(voiceDebugState(), { reason: 'asr-pending' }));
+    return;
+  }
+  clearVoiceAutoSendTimer('reschedule');
+  if (!voiceTurnTrace) voiceTurnTrace = newVoiceTurnTrace();
+  if (!voiceTurnTrace.finalAt) voiceTurnTrace.finalAt = performance.now();
   const delay = voiceApi.conversationPauseMs(userInput.value.trim());
   setVoiceStatus('语音对话中 · 即将发送…（继续说可继续）', 'active');
   voiceAutoSendTimer = setTimeout(() => {
     voiceAutoSendTimer = null;
+    voiceDebug('timer.fire', voiceDebugState());
+    if (!voiceConversationActive || voiceConversationPhase !== 'listening') {
+      voiceDebug('timer.skip', Object.assign(voiceDebugState(), { reason: 'not-listening' }));
+      return;
+    }
+    if (voiceTurnTrace && !voiceTurnTrace.endpointAt) voiceTurnTrace.endpointAt = performance.now();
+    voiceDebug('timer.submit', voiceDebugState());
     void submitVoiceConversationTurn();
   }, delay);
+  voiceDebug('schedule.set', Object.assign(voiceDebugState(), { delay: delay }));
 }
 
 function cancelVoiceConversationAudio() {
@@ -514,10 +735,15 @@ function startVoiceTurnRecording() {
   } catch (error) {
     return;
   }
-  const session = { recorder: recorder, chunks: [] };
+  const session = { recorder: recorder, chunks: [], snapshotWaiters: [] };
   recorder.ondataavailable = (event) => {
     const data = event && event.data;
     if (data && data.size) session.chunks.push(data);
+    const waiters = session.snapshotWaiters;
+    if (waiters.length) {
+      session.snapshotWaiters = [];
+      for (const wake of waiters) wake();
+    }
   };
   try {
     recorder.start();
@@ -525,6 +751,33 @@ function startVoiceTurnRecording() {
     return;
   }
   voiceTurnRecording = session;
+}
+
+function snapshotVoiceTurnRecording() {
+  const session = voiceTurnRecording;
+  if (!session) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (!session.chunks.length) {
+        resolve(null);
+        return;
+      }
+      const type = session.recorder.mimeType || session.chunks[0].type || '';
+      resolve(new Blob(session.chunks, { type: type }));
+    };
+    session.snapshotWaiters.push(finish);
+    timer = setTimeout(finish, 300);
+    try {
+      session.recorder.requestData();
+    } catch (error) {
+      finish();
+    }
+  });
 }
 
 function stopVoiceTurnRecording() {
@@ -590,13 +843,17 @@ async function voiceRecordingToWavBlob(blob) {
   }
 }
 
-async function requestVoiceTranscription(blob) {
-  if (!voiceAsrEnabled || !blob || !blob.size) return '';
-  const apiKey = await new Promise((resolve) => {
+function readDeepSeekApiKey() {
+  return new Promise((resolve) => {
     chrome.storage.sync.get(['deepseekApiKey'], (result) => {
       resolve(result && typeof result.deepseekApiKey === 'string' ? result.deepseekApiKey : '');
     });
   });
+}
+
+async function requestVoiceTranscription(blob) {
+  if (!voiceAsrEnabled || !blob || !blob.size) return '';
+  const apiKey = await readDeepSeekApiKey();
   if (!apiKey) return '';
   const controller = new AbortController();
   voiceAsrController = controller;
@@ -635,12 +892,86 @@ async function transcribeVoiceRecording(recordingPromise) {
   return requestVoiceTranscription(wav);
 }
 
+function cancelVoiceAsrDraft() {
+  const draft = voiceAsrDraft;
+  voiceAsrDraft = null;
+  if (draft && !draft.settled && voiceAsrController) {
+    voiceAsrController.abort();
+    voiceAsrController = null;
+  }
+}
+
+function applySettledVoiceAsrDraft(draft) {
+  if (voiceAsrDraft !== draft || !draft.settled) return;
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening' ||
+      voiceConversationSubmitting || voiceInputDisabled) return;
+  const refined = draft.result || '';
+  const current = userInput.value.trim();
+  if (refined && refined !== draft.text && current === draft.text) {
+    // A refined transcript is a fresh context to read: write it now, then let
+    // the dynamic pause start from this change instead of the browser final.
+    applyVoiceTranscriptText(refined);
+    voiceTranscriptText = refined;
+    draft.applied = true;
+    if (voiceTurnTrace) {
+      voiceTurnTrace.finalAt = performance.now();
+      voiceTurnTrace.asrReplaced = true;
+    }
+    voiceDebug('asr.applied', Object.assign(voiceDebugState(), {
+      fromChars: draft.text.length,
+      toChars: refined.length
+    }));
+  } else {
+    voiceDebug('asr.settled', Object.assign(voiceDebugState(), {
+      changed: false,
+      refinedChars: refined.length
+    }));
+  }
+  scheduleVoiceConversationAutoSend();
+}
+
+// Start ASR on a snapshot as soon as a browser final arrives. The recorder keeps
+// running, so extra speech still produces a complete later snapshot.
+function startVoiceAsrDraft(message) {
+  if (!voiceAsrEnabled || !voiceConversationActive || !voiceTurnRecording) return null;
+  if (voiceAsrDraft && voiceAsrDraft.text === message) return voiceAsrDraft;
+  cancelVoiceAsrDraft();
+  const snapshot = snapshotVoiceTurnRecording();
+  const draft = {
+    text: message,
+    settled: false,
+    settledAt: 0,
+    result: '',
+    startedAt: performance.now(),
+    applied: false
+  };
+  voiceAsrDraft = draft;
+  (async () => {
+    try {
+      const recorded = await snapshot;
+      if (voiceAsrDraft !== draft || !recorded) return;
+      const wav = await voiceRecordingToWavBlob(recorded);
+      if (voiceAsrDraft !== draft || !wav || wav.size > 8 * 1024 * 1024) return;
+      draft.result = await requestVoiceTranscription(wav);
+    } catch (error) {
+      draft.result = '';
+    } finally {
+      draft.settled = true;
+      draft.settledAt = performance.now();
+      if (voiceAsrDraft === draft) applySettledVoiceAsrDraft(draft);
+    }
+  })();
+  return draft;
+}
+
 function stopVoiceConversation() {
   if (!voiceConversationActive) return false;
+  voiceDebug('conversation.stop', voiceDebugState());
   voiceConversationActive = false;
   voiceConversationPhase = '';
   voiceConversationTurnId++;
-  clearVoiceAutoSendTimer();
+  clearVoiceAutoSendTimer('stop-conversation');
+  cancelVoiceAsrDraft();
   cancelVoiceTurnRecording();
   if (voiceAsrController) {
     voiceAsrController.abort();
@@ -670,6 +1001,7 @@ async function startVoiceConversation() {
   if (!voiceController || !voiceInputEnabled || !voiceConversationEnabled || voiceInputDisabled) return;
   if (voiceController.isActive()) abortVoiceInput(true);
   voiceConversationActive = true;
+  voiceDebug('conversation.start', voiceDebugState());
   const turnId = ++voiceConversationTurnId;
   voiceConversationSubmitting = false;
   setVoiceConversationPhase('listening');
@@ -715,33 +1047,77 @@ function interruptVoiceConversationSpeech() {
 }
 
 async function submitVoiceConversationTurn() {
-  if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening') {
+    voiceDebug('submit.skip', Object.assign(voiceDebugState(), { reason: 'not-listening' }));
+    return;
+  }
   const message = userInput.value.trim();
-  if (!message) return;
+  if (!message) {
+    voiceDebug('submit.skip', Object.assign(voiceDebugState(), { reason: 'empty-message' }));
+    return;
+  }
+  if (voiceAsrDraft && !voiceAsrDraft.settled) {
+    voiceDebug('submit.skip', Object.assign(voiceDebugState(), { reason: 'asr-pending' }));
+    return;
+  }
+  if (!voiceTurnTrace) voiceTurnTrace = newVoiceTurnTrace();
+  if (!voiceTurnTrace.finalAt) voiceTurnTrace.finalAt = performance.now();
 
   const turnId = ++voiceConversationTurnId;
   const messageCountBefore = messages.length;
-  clearVoiceAutoSendTimer();
+  voiceDebug('submit.start', Object.assign(voiceDebugState(), {
+    turnId: turnId, chars: message.length, messageCountBefore: messageCountBefore
+  }));
+  clearVoiceAutoSendTimer('submit');
   setVoiceConversationPhase('thinking');
+  const draft = voiceAsrDraft;
   const recordingPromise = stopVoiceTurnRecording();
   if (voiceController && voiceController.isActive()) {
     voiceSuppressIdleNotice = true;
     voiceController.abort();
   }
 
-  if (recordingPromise) {
+  if (draft) {
+    voiceDebug('submit.asr-draft', {
+      turnId: turnId, settled: draft.settled, waitMs: 0
+    });
     voiceConversationSubmitting = true;
     disableInput();
     voiceAsrPendingTurn = turnId;
-    setVoiceStatus('语音对话中 · 正在校准识别…', 'active');
+    const refined = draft.result || '';
+    if (voiceAsrDraft === draft) voiceAsrDraft = null;
+    if (turnId !== voiceConversationTurnId || !voiceConversationActive) {
+      voiceDebug('submit.cancelled', Object.assign(voiceDebugState(), { reason: 'after-asr', turnId: turnId }));
+      return;
+    }
+    voiceAsrPendingTurn = 0;
+    voiceTurnTrace.asrMs = Math.max(0, (draft.settledAt || performance.now()) - draft.startedAt);
+    voiceTurnTrace.asrReplaced = Boolean(voiceTurnTrace.asrReplaced || (refined && refined !== message));
+    if (refined && userInput.value.trim() === message) {
+      userInput.value = refined;
+      voiceTranscriptText = refined;
+      try { userInput.setSelectionRange(refined.length, refined.length); } catch (error) { /* ignore */ }
+    }
+    enableInput();
+  } else if (recordingPromise) {
+    voiceDebug('submit.asr-recording', { turnId: turnId });
+    voiceConversationSubmitting = true;
+    disableInput();
+    voiceAsrPendingTurn = turnId;
     let refined = '';
+    const asrStartedAt = performance.now();
     try {
       refined = await transcribeVoiceRecording(recordingPromise);
     } catch (error) {
       console.warn('WebCopilot: 语音识别校准失败，使用浏览器转写:', error);
     }
-    if (turnId !== voiceConversationTurnId || !voiceConversationActive) return;
+    if (turnId !== voiceConversationTurnId || !voiceConversationActive) {
+      voiceDebug('submit.cancelled', Object.assign(voiceDebugState(), { reason: 'after-asr', turnId: turnId }));
+      return;
+    }
     voiceAsrPendingTurn = 0;
+    voiceTurnTrace.asrMs = performance.now() - asrStartedAt;
+    voiceTurnTrace.asrReplaced = Boolean(refined && refined !== message);
     if (refined && userInput.value.trim() === message) {
       userInput.value = refined;
       voiceTranscriptText = refined;
@@ -752,22 +1128,35 @@ async function submitVoiceConversationTurn() {
 
   beginVoiceSpeechStream(turnId);
   voiceConversationSubmitting = true;
+  voiceTurnTrace.sendAt = performance.now();
+  voiceDebug('submit.send', Object.assign(voiceDebugState(), {
+    turnId: turnId, chars: message.length, asrReplaced: voiceTurnTrace.asrReplaced
+  }));
   const pendingSend = sendMessage();
   voiceConversationPendingSend = pendingSend;
   try {
     await pendingSend;
   } catch (error) {
     console.error('WebCopilot: 语音对话发送失败:', error);
+    voiceDebug('submit.error', { turnId: turnId, message: error && error.message ? error.message : String(error) });
   } finally {
     voiceConversationSubmitting = false;
     if (voiceConversationPendingSend === pendingSend) voiceConversationPendingSend = null;
   }
 
+  voiceDebug('submit.returned', Object.assign(voiceDebugState(), {
+    turnId: turnId, messages: messages.length, lastStatus: messages.length &&
+      messages[messages.length - 1].status ? messages[messages.length - 1].status.type : null
+  }));
   if (!voiceConversationActive || turnId !== voiceConversationTurnId) return;
   const last = messages[messages.length - 1];
   if (messages.length < messageCountBefore + 2 || !last || last.type !== 'assistant' ||
       !last.status || last.status.type !== 'success' ||
       !String(last.content || '').trim()) {
+    voiceDebug('submit.result-failed', Object.assign(voiceDebugState(), {
+      turnId: turnId, messages: messages.length, lastType: last ? last.type : null,
+      lastStatus: last && last.status ? last.status.type : null
+    }));
     stopVoiceConversation();
     return;
   }
@@ -783,6 +1172,7 @@ async function submitVoiceConversationTurn() {
 function handleVoiceStateChange(state, previousState) {
   voiceState = state;
   updateVoiceButtonUi();
+  voiceDebug('state', Object.assign(voiceDebugState(), { from: previousState, to: state }));
 
   if (voiceConversationActive) {
     if (state === 'starting') {
@@ -842,8 +1232,17 @@ function handleVoiceStateChange(state, previousState) {
 }
 
 function startVoiceInput() {
-  if (!voiceController || !voiceInputEnabled || voiceInputDisabled || voiceController.isActive()) return;
+  if (!voiceController || !voiceInputEnabled || voiceInputDisabled || voiceController.isActive()) {
+    const reason = !voiceController ? 'no-controller'
+      : !voiceInputEnabled ? 'voice-disabled'
+        : voiceInputDisabled ? 'input-disabled'
+          : 'controller-active';
+    voiceDebug('listening.skip', Object.assign(voiceDebugState(), { reason: reason }));
+    return;
+  }
+  voiceDebug('listening.start', voiceDebugState());
 
+  cancelVoiceAsrDraft();
   voiceErrorShown = false;
   voiceTranscriptText = '';
   voiceSuppressIdleNotice = false;
@@ -868,7 +1267,10 @@ function startVoiceInput() {
     voiceAnchor = null;
     return;
   }
-  if (voiceConversationActive) startVoiceTurnRecording();
+  if (voiceConversationActive) {
+    voiceTurnTrace = newVoiceTurnTrace();
+    startVoiceTurnRecording();
+  }
 }
 
 function applyVoiceTranscriptText(text) {
@@ -884,28 +1286,63 @@ function applyVoiceTranscriptText(text) {
 }
 
 function handleVoiceTranscript(transcript) {
-  if (!voiceAnchor) return;
   const text = transcript && transcript.text ? String(transcript.text) : '';
+  const finalChars = transcript && transcript.finalText ? String(transcript.finalText).length : 0;
+  const interimChars = transcript && transcript.interimText ? String(transcript.interimText).length : 0;
+  if (!voiceAnchor) {
+    voiceDebug('result.skip', Object.assign(voiceDebugState(), {
+      reason: 'no-anchor', textChars: text.length, finalChars: finalChars, interimChars: interimChars
+    }));
+    return;
+  }
   if (!text) {
-    if (voiceConversationActive) clearVoiceAutoSendTimer();
+    voiceDebug('result.skip', Object.assign(voiceDebugState(), {
+      reason: 'empty-text', finalChars: finalChars, interimChars: interimChars
+    }));
+    if (voiceConversationActive) {
+      clearVoiceAutoSendTimer('empty-result');
+      cancelVoiceAsrDraft();
+    }
+    return;
+  }
+  if (voiceAsrDraft && voiceAsrDraft.applied && text === voiceAsrDraft.text) {
+    voiceDebug('result.skip', Object.assign(voiceDebugState(), {
+      reason: 'asr-applied', textChars: text.length, finalChars: finalChars, interimChars: interimChars
+    }));
     return;
   }
   voiceTranscriptText = text;
   applyVoiceTranscriptText(text);
+  voiceDebug('result', Object.assign(voiceDebugState(), {
+    textChars: text.length, finalChars: finalChars, interimChars: interimChars
+  }));
 
   if (voiceConversationActive && voiceConversationPhase === 'listening') {
-    if (transcript && transcript.interimText && transcript.interimText.trim()) {
-      if (voiceAutoSendTimer) {
-        clearVoiceAutoSendTimer();
+    if (interimChars > 0) {
+      cancelVoiceAsrDraft();
+      voiceTurnTrace = newVoiceTurnTrace();
+      const hadTimer = Boolean(voiceAutoSendTimer);
+      if (hadTimer) {
+        clearVoiceAutoSendTimer('interim-result');
         setVoiceConversationPhase('listening');
       }
+      voiceDebug('result.interim', Object.assign(voiceDebugState(), { clearedTimer: hadTimer }));
     } else {
+      if (!voiceTurnTrace || voiceTurnTrace.finished) voiceTurnTrace = newVoiceTurnTrace();
+      if (!voiceTurnTrace.finalAt) voiceTurnTrace.finalAt = performance.now();
+      voiceDebug('result.final', Object.assign(voiceDebugState(), { asrEnabled: voiceAsrEnabled }));
+      startVoiceAsrDraft(userInput.value.trim());
       scheduleVoiceConversationAutoSend();
     }
+  } else {
+    voiceDebug('result.no-schedule', Object.assign(voiceDebugState(), {
+      reason: !voiceConversationActive ? 'not-conversation' : 'phase-not-listening'
+    }));
   }
 }
 
 function handleVoiceError(error) {
+  voiceDebug('error', { active: voiceConversationActive, message: error && error.message ? error.message : '' });
   if (voiceConversationActive) stopVoiceConversation();
   voiceErrorShown = true;
   const message = error && error.message ? error.message : '语音识别失败，请稍后重试。';
@@ -934,6 +1371,10 @@ function abortVoiceInput(clearStatus) {
 function normalizeVoiceLanguageSetting(value) {
   if (!voiceApi || value == null || value === 'auto') return 'auto';
   return voiceApi.normalizeLanguage(value) || 'auto';
+}
+
+function normalizeVoiceTtsVoice(value) {
+  return value === 'stella' || value === 'tide' ? value : 'browser';
 }
 
 function configuredVoiceLanguage() {
@@ -1248,9 +1689,10 @@ function renderMemoryContextInfo() {
   }
   const info = memoryContextInfo;
   const dialogue = info.dialogueIncluded ? '近期对话' : '无近期对话';
-  const observation = !info.observationEnabled
+  let observation = !info.observationEnabled
     ? '观察未开启'
     : `观察 ${info.observationGroups} 组${info.includesCurrentPage ? ' + 当前页' : ''}`;
+  if (info.observationEnabled && info.digestGroups) observation += ` · 摘要 ${info.digestGroups} 站`;
   const when = memoryTimeText(info.at);
   memoryContextStatus.textContent =
     `上次请求带入：${dialogue} · ${observation} · ${info.chars} 字${when ? ` · ${when}` : ''}`;
@@ -1299,6 +1741,7 @@ async function buildNowContextForRequest() {
   });
   if (dialogue) parts.push(dialogue);
   let nowPrompt = '';
+  let worldDigest = '';
   let currentPage = null;
   if (personalObservationEnabled) {
     currentPage = await currentPageForMemory();
@@ -1307,6 +1750,8 @@ async function buildNowContextForRequest() {
       currentPage: currentPage
     });
     if (nowPrompt) parts.push(nowPrompt);
+    worldDigest = personalMemoryApi.buildWorldDigestPrompt(personalObservations, { now: now });
+    if (worldDigest) parts.push(worldDigest);
   }
   const observationLines = nowPrompt ? (nowPrompt.match(/^- /gm) || []).length : 0;
   const includesCurrentPage = Boolean(nowPrompt && nowPrompt.includes('- Currently open:'));
@@ -1316,6 +1761,7 @@ async function buildNowContextForRequest() {
     totalObservations: personalObservations.length,
     observationGroups: Math.max(0, observationLines - (includesCurrentPage ? 1 : 0)),
     includesCurrentPage: includesCurrentPage,
+    digestGroups: worldDigest ? (worldDigest.match(/^- /gm) || []).length : 0,
     dialogueIncluded: Boolean(dialogue),
     chars: parts.join('\n\n').length
   };
@@ -2093,6 +2539,10 @@ async function updateStreamContent(chatId, content, status = null) {
     if (lastMessage && lastMessage.type === 'assistant') {
       // 更新消息内容
       lastMessage.content = content;
+      if (voiceConversationActive && voiceTurnTrace && !voiceTurnTrace.firstTextAt &&
+          String(content || '').trim()) {
+        voiceTurnTrace.firstTextAt = performance.now();
+      }
       
       // 如果提供了状态，也更新状态
       if (status) {
@@ -2930,6 +3380,14 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     stopVoiceConversation();
   }
+  if (event.code === 'Space' && !event.repeat && voiceConversationActive && voiceConversationPhase === 'speaking') {
+    const target = event.target;
+    const typing = target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+    if (!typing) {
+      event.preventDefault();
+      interruptVoiceConversationSpeech();
+    }
+  }
 });
 
 voicePermissionButton.addEventListener('click', () => {
@@ -3042,11 +3500,15 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync' && changes.voiceAsrEnabled) {
     voiceAsrEnabled = changes.voiceAsrEnabled.newValue !== false;
     if (!voiceAsrEnabled) {
+      cancelVoiceAsrDraft();
       cancelVoiceTurnRecording();
     } else if (voiceConversationActive && voiceConversationPhase === 'listening' &&
                voiceController && voiceController.isActive()) {
       startVoiceTurnRecording();
     }
+  }
+  if (namespace === 'sync' && changes.voiceTtsVoice) {
+    voiceTtsVoice = normalizeVoiceTtsVoice(changes.voiceTtsVoice.newValue);
   }
 });
 
@@ -3174,7 +3636,7 @@ document.head.appendChild(style);
 // 初始化
 setFreehandUi();
 setPersonalMemoryUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled'], (result) => {
+chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled', 'voiceTtsVoice'], (result) => {
   freehandEnabled = Boolean(result.freehandEnabled);
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
   personalMemoryEnabled = result.personalMemoryEnabled !== false;
@@ -3183,6 +3645,7 @@ chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoA
   voiceInputLanguage = normalizeVoiceLanguageSetting(result.voiceInputLanguage);
   voiceConversationEnabled = Boolean(result.voiceConversationEnabled);
   voiceAsrEnabled = result.voiceAsrEnabled !== false;
+  voiceTtsVoice = normalizeVoiceTtsVoice(result.voiceTtsVoice);
   const savedMaxSteps = Number(result.freehandMaxSteps);
   freehandMaxSteps = Number.isInteger(savedMaxSteps) && savedMaxSteps >= 1 && savedMaxSteps <= 1000
     ? savedMaxSteps

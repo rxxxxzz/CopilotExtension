@@ -179,6 +179,17 @@
             <option value="ja-JP">日本語</option>
           </select>
         </div>
+        <div class="inline-field">
+          <div class="inline-field-copy">
+            <label for="voiceTtsVoice">朗读声音（A/B）</label>
+            <span class="hint">仅语音对话；DeepSeek TTS 按字符计费</span>
+          </div>
+          <select id="voiceTtsVoice" aria-label="语音朗读声音">
+            <option value="browser">浏览器默认</option>
+            <option value="stella">DeepSeek 女声 stella</option>
+            <option value="tide">DeepSeek 男声 tide</option>
+          </select>
+        </div>
         <div class="permission-row">
           <div class="permission-copy">
             <span class="toggle-title">麦克风权限</span>
@@ -186,7 +197,7 @@
           </div>
           <button type="button" id="openVoicePermission" class="btn ghost">打开授权页</button>
         </div>
-        <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
+        <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）；选择 DeepSeek 朗读声音时，回复文本会发送给 DeepSeek TTS（按字符计费）。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
       </section>
     </main>
 

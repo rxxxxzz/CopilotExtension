@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const voiceConversationEnabledCheckbox = document.getElementById('voiceConversationEnabled');
   const voiceAsrEnabledCheckbox = document.getElementById('voiceAsrEnabled');
   const voiceInputLanguageSelect = document.getElementById('voiceInputLanguage');
+  const voiceTtsVoiceSelect = document.getElementById('voiceTtsVoice');
   const openVoicePermissionButton = document.getElementById('openVoicePermission');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
@@ -111,6 +112,10 @@ document.addEventListener('DOMContentLoaded', () => {
       : 'auto';
   }
 
+  function normalizeVoiceTtsVoice(value) {
+    return value === 'stella' || value === 'tide' ? value : 'browser';
+  }
+
   function syncVoiceSettingsUi() {
     if (!voiceInputLanguageSelect || !voiceInputEnabledCheckbox) return;
     voiceInputLanguageSelect.disabled = !voiceInputEnabledCheckbox.checked;
@@ -119,6 +124,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (voiceAsrEnabledCheckbox) {
       voiceAsrEnabledCheckbox.disabled = !voiceInputEnabledCheckbox.checked ||
+        !(voiceConversationEnabledCheckbox && voiceConversationEnabledCheckbox.checked);
+    }
+    if (voiceTtsVoiceSelect) {
+      voiceTtsVoiceSelect.disabled = !voiceInputEnabledCheckbox.checked ||
         !(voiceConversationEnabledCheckbox && voiceConversationEnabledCheckbox.checked);
     }
   }
@@ -136,7 +145,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 加载已保存的 API key 与接口设置并显示配置状态
-  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled'], (result) => {
+  chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled', 'voiceTtsVoice'], (result) => {
     if (result.deepseekApiKey) {
       apiKeyInput.value = result.deepseekApiKey;
     }
@@ -156,6 +165,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (voiceConversationEnabledCheckbox) voiceConversationEnabledCheckbox.checked = Boolean(result.voiceConversationEnabled);
     if (voiceAsrEnabledCheckbox) voiceAsrEnabledCheckbox.checked = result.voiceAsrEnabled !== false;
     if (voiceInputLanguageSelect) voiceInputLanguageSelect.value = normalizeVoiceLanguage(result.voiceInputLanguage);
+    if (voiceTtsVoiceSelect) voiceTtsVoiceSelect.value = normalizeVoiceTtsVoice(result.voiceTtsVoice);
     if (freehandMaxStepsInput) {
       freehandMaxStepsInput.value = String(normalizeFreehandMaxSteps(result.freehandMaxSteps));
     }
@@ -249,6 +259,7 @@ document.addEventListener('DOMContentLoaded', () => {
           voiceInputEnabled: Boolean(voiceInputEnabledCheckbox && voiceInputEnabledCheckbox.checked),
           voiceConversationEnabled: Boolean(voiceConversationEnabledCheckbox && voiceConversationEnabledCheckbox.checked),
           voiceAsrEnabled: Boolean(voiceAsrEnabledCheckbox && voiceAsrEnabledCheckbox.checked),
+          voiceTtsVoice: normalizeVoiceTtsVoice(voiceTtsVoiceSelect && voiceTtsVoiceSelect.value),
           voiceInputLanguage: normalizeVoiceLanguage(voiceInputLanguageSelect && voiceInputLanguageSelect.value),
           freehandMaxSteps: maxStepsValue
         }, () => {
