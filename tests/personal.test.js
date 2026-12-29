@@ -132,37 +132,6 @@ test('buildNowPrompt makes a small fenced recent context and leaves old data out
   assert.ok(limited.length <= PM.NOW_CONTEXT_MAX_CHARS + 350);
 });
 
-test('memory reflection prompt and JSON parser let the agent update its own Memory or do nothing', () => {
-  const messages = PM.buildMemoryReflectionMessages({
-    profile: '旧记忆：用户喜欢简洁。',
-    user: '我以后都在周五下午开会。',
-    assistant: '好，我记住这个安排。',
-    observationContext: 'RECENT CONTEXT: example.com — “约会议” — 2m',
-    now: NOW
-  });
-  assert.equal(messages.length, 2);
-  assert.match(messages[0].content, /no fixed identity/);
-  assert.match(messages[0].content, /first-person voice/);
-  assert.ok(!messages[0].content.includes('大壮'));
-  assert.ok(!messages[0].content.includes('小海'));
-  assert.match(messages[0].content, /Return ONLY JSON/);
-  assert.match(messages[0].content, /compact understanding/);
-  assert.match(messages[0].content, /fade fuzzily/);
-  assert.match(messages[0].content, /WORLD CLOCK/);
-  assert.match(messages[1].content, /WORLD CLOCK/);
-  assert.match(messages[1].content, /旧记忆：用户喜欢简洁/);
-  assert.match(messages[1].content, /周五下午开会/);
-  assert.match(messages[1].content, /我记住这个安排/);
-  assert.match(messages[1].content, /Recent world context/);
-  assert.match(messages[1].content, /example\.com/);
-
-  assert.deepEqual(PM.parseMemoryReflectionResponse('{"memory":"新记忆"}'), { ok: true, memory: '新记忆' });
-  assert.deepEqual(PM.parseMemoryReflectionResponse('```json\n{"memory":null}```'), { ok: true, memory: null });
-  assert.equal(PM.parseMemoryReflectionResponse('no change').memory, null);
-  assert.equal(PM.parseMemoryReflectionResponse('not json').ok, false);
-  assert.equal(PM.parseMemoryReflectionResponse('{"memory":42}').ok, false);
-});
-
 test('world clock aligns the agent with absolute time, timezone and place/source', () => {
   const clock = PM.buildWorldClockPrompt(NOW);
   assert.match(clock, /^WORLD CLOCK — \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);

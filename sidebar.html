@@ -882,20 +882,18 @@
         <span id="freehandConfirmText" class="freehand-confirm-text"></span>
         <span class="freehand-confirm-actions">
           <button id="freehandConfirmAllow" class="primary">允许</button>
-          <button id="freehandConfirmAllowAll" title="允许本轮 FreeHand 后续全部操作，不再逐次弹出确认条">一键允许</button>
+          <button id="freehandConfirmAllowAll" title="允许本轮 Agent 后续全部操作，不再逐次弹出确认条">一键允许</button>
           <button id="freehandConfirmDeny">拒绝</button>
         </span>
       </div>
       <div class="freehand-bar" id="freehandBar">
-        <button id="freehandToggle" class="freehand-toggle" aria-pressed="false"
-                title="切换 FreeHand 浏览器代理：模型可以调用浏览器工具读取当前网页">FreeHand · 关</button>
         <button id="freehandCdpButton" class="freehand-toggle" aria-pressed="false"
-                title="可信输入（CDP）：让 FreeHand 用真实鼠标键盘事件操作网页（可选）">可信输入 · 关</button>
+                title="可信输入（CDP）：让 Agent 用真实鼠标键盘事件操作网页（可选）">可信输入 · 关</button>
         <button id="freehandAutoApproveButton" class="freehand-toggle auto-approve" aria-pressed="false"
-                title="点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认">自动允许 · 关</button>
+                title="点击开启 Auto-Approve：自动允许 Agent 的点击、填写和可信输入操作，不再逐次确认">自动允许 · 关</button>
         <button id="freehandMemoryButton" class="freehand-toggle"
                 title="查看 Memory：它记得的" aria-expanded="false">记忆</button>
-        <span class="freehand-hint" id="freehandHint">未开启：纯聊天</span>
+        <span class="freehand-hint" id="freehandHint">按需读网页 · 修改前确认</span>
       </div>
       <section class="memory-panel" id="memoryPanel" aria-label="Personal Memory" hidden>
         <div class="memory-panel-head">
@@ -903,9 +901,8 @@
           <span class="memory-panel-count" id="memoryPanelMeta">你 · 对话 · 世界</span>
           <button type="button" class="memory-panel-close" id="memoryCloseButton" title="关闭 Personal Memory" aria-label="关闭 Personal Memory">×</button>
         </div>
-        <p class="memory-panel-hint">一份常驻每个对话的 Memory：关于你、你们说过的话、你探索世界时认识的东西。可以直接改；FreeHand 的 memory 工具或对话后的反思也能更新。开启观察后，最近的活动会作为一小块“此刻”进入请求；对话结束后由它自己决定是否值得写进这份记忆。</p>
+        <p class="memory-panel-hint">一份常驻每个对话的 Memory：关于你、你们说过的话、你探索世界时认识的东西。可以直接改；Agent 在对话循环里用 memory 工具更新，不另开后台反思。开启观察后，最近的活动会作为一小块“此刻”进入请求。</p>
         <p class="memory-world-clock" id="memoryWorldClock"></p>
-        <p class="memory-world-clock" id="memoryReflectionStatus"></p>
         <p class="memory-world-clock" id="memoryContextStatus"></p>
         <textarea id="memoryProfileInput" class="memory-profile-input" maxlength="2400"
           placeholder="它还记得的不多。可以写：怎么称呼你、交流偏好、边界、最近在意的事；也可以写你们聊过什么、探索过什么。"></textarea>

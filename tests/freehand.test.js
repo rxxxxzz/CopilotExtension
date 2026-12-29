@@ -736,6 +736,8 @@ test('buildSystemPrompt injects Personal Memory only when enabled; memory tool i
   assert.match(prompt, /用户希望用中文回答，先给结论/);
   assert.match(prompt, /PERSONAL MEMORY TOOL/);
   assert.match(prompt, /complete new memory/i);
+  assert.match(prompt, /before your final reply/i);
+  assert.match(prompt, /not a separate later task/i);
   assert.match(prompt, /RECENT CONTEXT MARKER/);
   assert.match(prompt, /VOICE STYLE MARKER/);
 
@@ -756,6 +758,13 @@ test('buildSystemPrompt injects Personal Memory only when enabled; memory tool i
   assert.equal(described.tool, 'memory');
   assert.equal(described.label, '更新 Personal Memory');
   assert.equal(described.detail, '3 字符');
+});
+
+test('Personal Agent routing uses the FreeHand loop except for the legacy Anthropic chat path', () => {
+  assert.equal(FreeHand.shouldUsePersonalAgent(), true);
+  assert.equal(FreeHand.shouldUsePersonalAgent({}), true);
+  assert.equal(FreeHand.shouldUsePersonalAgent({ apiProtocol: 'openai' }), true);
+  assert.equal(FreeHand.shouldUsePersonalAgent({ apiProtocol: 'anthropic' }), false);
 });
 
 test('runFreeHandAgent offers the memory write tool only with Personal Memory enabled', async () => {

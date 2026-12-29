@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WebCopilot",
   "version": "1.4.0",
-  "description": "浏览器侧边栏 AI 助手，支持 DeepSeek 对话、联网搜索与 FreeHand 浏览器代理（读取/操作当前网页）",
+  "description": "浏览器侧边栏 Personal Agent：DeepSeek 对话、Memory、语音与 FreeHand 浏览器工具",
   "permissions": [
     "storage",
     "contextMenus",

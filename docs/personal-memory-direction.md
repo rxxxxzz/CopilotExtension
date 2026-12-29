@@ -13,6 +13,11 @@
 > 补充（同一天）：对话也是记忆——每次请求会从其他近期对话（7 天内最多 3 个）取最后一轮 user +
 > assistant 拼成 fenced `RECENT CONVERSATIONS`（约 600 字）；`memory` 也可写对话里的约定与探索所得的
 > 世界理解，不再只是“偏好画像”。语音转写进入 messages，自然走同一条路，不新增音频存储。
+>
+> **框架收敛（2026-12-29）**：DeepSeek 兼容协议下每个回合都走同一个 FreeHand 循环，侧栏与设置页不再有
+> FreeHand 模式开关；对话后的异步 reflection 已移除，Memory 只由用户或同一循环里的 `memory` 工具更新。
+> 观察仍只在请求时变成一块弱证据“此刻”；语音与文字共用回合入口。完整审视见
+> [`personal-agent.md`](personal-agent.md)。
 
 ## 一页结论
 

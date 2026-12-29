@@ -128,8 +128,6 @@ const VOICE_CONVERSATION_PROMPT = [
 
 // FreeHand 浏览器代理
 const freeHandApi = window.FreeHand;
-const freehandToggleButton = document.getElementById('freehandToggle');
-const freehandHint = document.getElementById('freehandHint');
 const freehandConfirm = document.getElementById('freehandConfirm');
 const freehandConfirmText = document.getElementById('freehandConfirmText');
 const freehandConfirmAllow = document.getElementById('freehandConfirmAllow');
@@ -149,13 +147,11 @@ const memorySaveButton = document.getElementById('memorySaveButton');
 const memoryClearProfileButton = document.getElementById('memoryClearProfileButton');
 const memoryProfileStatus = document.getElementById('memoryProfileStatus');
 const memoryWorldClock = document.getElementById('memoryWorldClock');
-const memoryReflectionStatus = document.getElementById('memoryReflectionStatus');
 const memoryContextStatus = document.getElementById('memoryContextStatus');
 const memoryObserverStatus = document.getElementById('memoryObserverStatus');
 const memoryClearObservationsButton = document.getElementById('memoryClearObservationsButton');
 const memoryRecentSummary = document.getElementById('memoryRecentSummary');
 const memoryRecentList = document.getElementById('memoryRecentList');
-let freehandEnabled = false;
 let freehandConfirmFinish = null;
 let freehandCdpEnabled = false;
 let freehandAutoApproveEnabled = false;
@@ -165,8 +161,6 @@ let personalObservationEnabled = false;
 let personalMemory = { version: 1, profile: '', updatedAt: 0, updatedBy: '' };
 let personalObservations = [];
 let memoryProfileDirty = false;
-let memoryReflectionQueue = Promise.resolve();
-let memoryReflectionInfo = null;
 let memoryContextInfo = null;
 
 // FreeHand 运行归属：每个侧边栏页面实例一个 id。运行期间在 storage.session 写心跳；
@@ -1443,18 +1437,6 @@ function applyVoiceSettings() {
 
 // ---- FreeHand UI ----
 
-function setFreehandUi() {
-  freehandToggleButton.classList.toggle('active', freehandEnabled);
-  freehandToggleButton.setAttribute('aria-pressed', freehandEnabled ? 'true' : 'false');
-  freehandToggleButton.textContent = freehandEnabled ? 'FreeHand · 开' : 'FreeHand · 关';
-  freehandHint.textContent = freehandEnabled
-    ? '已开启：可读取当前标签页（点扩展图标授权）'
-    : '未开启：纯聊天';
-  userInput.placeholder = freehandEnabled
-    ? '输入问题，FreeHand 会按需读取当前网页...'
-    : '输入消息...';
-}
-
 function setFreehandCdpUi(enabled) {
   if (!freehandCdpButton) return;
   freehandCdpEnabled = Boolean(enabled);
@@ -1462,8 +1444,8 @@ function setFreehandCdpUi(enabled) {
   freehandCdpButton.setAttribute('aria-pressed', freehandCdpEnabled ? 'true' : 'false');
   freehandCdpButton.textContent = freehandCdpEnabled ? '可信输入 · 开' : '可信输入 · 关';
   freehandCdpButton.title = freehandCdpEnabled
-    ? '已开启 CDP 可信输入（点击关闭）：FreeHand 可以发送真实鼠标键盘事件，每次仍会确认'
-    : '点击开启 CDP 可信输入：FreeHand 可以发送真实鼠标键盘事件，每次仍会确认';
+    ? '已开启 CDP 可信输入（点击关闭）：Agent 可以发送真实鼠标键盘事件，每次仍会确认'
+    : '点击开启 CDP 可信输入：Agent 可以发送真实鼠标键盘事件，每次仍会确认';
 }
 
 function setFreehandAutoApproveUi(enabled) {
@@ -1473,8 +1455,8 @@ function setFreehandAutoApproveUi(enabled) {
   freehandAutoApproveButton.setAttribute('aria-pressed', freehandAutoApproveEnabled ? 'true' : 'false');
   freehandAutoApproveButton.textContent = freehandAutoApproveEnabled ? '自动允许 · 开' : '自动允许 · 关';
   freehandAutoApproveButton.title = freehandAutoApproveEnabled
-    ? 'Auto-Approve 已开启（点击关闭）：FreeHand 的点击、填写和可信输入操作将自动允许，不再逐次确认'
-    : '点击开启 Auto-Approve：自动允许 FreeHand 的点击、填写和可信输入操作，不再逐次确认';
+    ? 'Auto-Approve 已开启（点击关闭）：Agent 的点击、填写和可信输入操作将自动允许，不再逐次确认'
+    : '点击开启 Auto-Approve：自动允许 Agent 的点击、填写和可信输入操作，不再逐次确认';
 }
 
 function freehandRunKey() {
@@ -1512,7 +1494,7 @@ async function reconcileInterruptedFreehandRuns() {
       if (!message || message.type !== 'assistant') continue;
       const steps = Array.isArray(message.freehandSteps) ? message.freehandSteps : [];
       const isFreehand = steps.length > 0 ||
-        Boolean(message.status && /FreeHand/.test(message.status.text || ''));
+        Boolean(message.status && /FreeHand|Agent 正在|Agent 第 \d+ 步/.test(message.status.text || ''));
       if (!isFreehand) continue;
       const runningSteps = steps.filter((step) => step && step.state === 'running');
       const isInfo = Boolean(message.status && message.status.type === 'info');
@@ -1528,7 +1510,7 @@ async function reconcileInterruptedFreehandRuns() {
       if (isInfo) {
         message.status = {
           type: 'warning',
-          text: 'FreeHand 运行已中断（侧边栏已重新载入或连接已断开），请重试',
+          text: 'Agent 运行已中断（侧边栏已重新载入或连接已断开），请重试',
           timestamp: now,
           loadingStartTime: null
         };
@@ -1537,7 +1519,7 @@ async function reconcileInterruptedFreehandRuns() {
     }
   }
   if (changed) {
-    console.warn('WebCopilot: 检测到没有存活执行上下文的 FreeHand 运行，已标记为中断');
+    console.warn('WebCopilot: 检测到没有存活执行上下文的 Agent 运行，已标记为中断');
     await saveChats();
   }
   return changed;
@@ -1631,7 +1613,6 @@ function renderPersonalObserverStatus() {
 function renderPersonalMemoryUi() {
   if (memoryPanel && !memoryPanel.hidden) {
     renderMemoryWorldClock();
-    renderMemoryReflectionInfo();
     renderMemoryContextInfo();
     if (memoryProfileInput && !memoryProfileDirty && memoryProfileInput.value !== personalMemory.profile) {
       memoryProfileInput.value = personalMemory.profile;
@@ -1656,31 +1637,6 @@ function renderMemoryWorldClock() {
   memoryWorldClock.title = '时间来自设备本地时钟与浏览器时区；空间只到站点/对话来源，不读取真实地理位置。';
 }
 
-function renderMemoryReflectionInfo() {
-  if (!memoryReflectionStatus) return;
-  if (!memoryReflectionInfo) {
-    memoryReflectionStatus.textContent = '最近反思：还没有（成功对话后会自动尝试）';
-    return;
-  }
-  const labels = {
-    queued: '排队中',
-    running: '正在整理',
-    nochange: '未发现值得记的事',
-    updated: '已更新 Memory',
-    skipped: '已跳过',
-    failed: '失败'
-  };
-  const label = labels[memoryReflectionInfo.state] || memoryReflectionInfo.state;
-  const note = memoryReflectionInfo.note ? `（${memoryReflectionInfo.note}）` : '';
-  const when = memoryTimeText(memoryReflectionInfo.at);
-  memoryReflectionStatus.textContent = `最近反思：${label}${note}${when ? ` · ${when}` : ''}`;
-}
-
-function setMemoryReflectionInfo(state, note) {
-  memoryReflectionInfo = { state: state, note: note || '', at: Date.now() };
-  renderMemoryReflectionInfo();
-}
-
 function renderMemoryContextInfo() {
   if (!memoryContextStatus) return;
   if (!memoryContextInfo) {
@@ -1703,6 +1659,11 @@ function savePersonalMemoryState() {
   return new Promise((resolve) => {
     chrome.storage.local.set({ personalMemory }, () => {
       void chrome.runtime.lastError;
+      console.info('[Memory] saved', {
+        chars: personalMemory.profile.length,
+        updatedAt: personalMemory.updatedAt,
+        updatedBy: personalMemory.updatedBy
+      });
       resolve();
     });
   });
@@ -1768,107 +1729,6 @@ async function buildNowContextForRequest() {
   console.info('[Memory] context built', memoryContextInfo);
   renderMemoryContextInfo();
   return parts.join('\n\n');
-}
-
-// Agent 的自我迭代：一次成功的对话之后，给它一次机会用同一模型、同一份 Memory
-// 决定是否值得更新。输入包含这一轮交流和刚刚感知到的世界上下文；返回 null 就不改。
-async function requestMemoryReflection(apiSettings, apiKey, userText, assistantText, observationContext) {
-  const messages = personalMemoryApi.buildMemoryReflectionMessages({
-    profile: personalMemory.profile,
-    user: userText,
-    assistant: assistantText,
-    observationContext: observationContext || '',
-    now: Date.now()
-  });
-  console.info('[Memory] reflection request', {
-    model: apiSettings.apiModel || 'deepseek-chat',
-    profileChars: personalMemory.profile.length,
-    userChars: userText.length,
-    assistantChars: assistantText.length,
-    contextChars: (observationContext || '').length
-  });
-  const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`
-    },
-    body: JSON.stringify({
-      model: apiSettings.apiModel || 'deepseek-chat',
-      messages: messages,
-      temperature: 0.2,
-      max_tokens: 4000,
-      stream: false
-    })
-  });
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const errorBody = await response.json();
-      if (errorBody && errorBody.error && errorBody.error.message) detail += `: ${errorBody.error.message}`;
-    } catch (error) { /* ignore body */ }
-    throw new Error(detail);
-  }
-  const payload = await response.json();
-  const content = payload && payload.choices && payload.choices[0] && payload.choices[0].message
-    ? payload.choices[0].message.content
-    : '';
-  const parsed = personalMemoryApi.parseMemoryReflectionResponse(content);
-  if (!parsed.ok) throw new Error(parsed.error || '反思返回不是 JSON');
-  return parsed;
-}
-
-function scheduleMemoryReflection(apiSettings, apiKey, userText, assistantText, observationContext) {
-  if (!personalMemoryEnabled || !apiKey || !userText || !assistantText) return;
-  const baseUpdatedAt = personalMemory.updatedAt;
-  setMemoryReflectionInfo('queued');
-  console.info('[Memory] reflection queued');
-  memoryReflectionQueue = memoryReflectionQueue.then(async () => {
-    if (!personalMemoryEnabled || !isExtensionContextValid()) return;
-    // 排队期间用户保存/清空了 Memory：这次反思作废，不覆盖用户的决定。
-    if (personalMemory.updatedAt !== baseUpdatedAt) {
-      setMemoryReflectionInfo('skipped', 'Memory 已被更改');
-      return;
-    }
-    setMemoryReflectionInfo('running');
-    console.info('[Memory] reflection running');
-    try {
-      const parsed = await requestMemoryReflection(
-        apiSettings, apiKey, userText, assistantText, observationContext);
-      if (!personalMemoryEnabled) return;
-      if (!parsed.memory) {
-        setMemoryReflectionInfo('nochange');
-        console.info('[Memory] reflection result: no change');
-        return;
-      }
-      // 反思期间用户（或其他侧栏）改过 Memory：不要覆盖它。
-      if (personalMemory.updatedAt !== baseUpdatedAt) {
-        setMemoryReflectionInfo('skipped', 'Memory 已被更改');
-        return;
-      }
-      if (parsed.memory === personalMemory.profile) {
-        setMemoryReflectionInfo('nochange', '内容未变');
-        console.info('[Memory] reflection result: same content');
-        return;
-      }
-      personalMemory = {
-        ...personalMemory,
-        profile: parsed.memory,
-        updatedAt: Date.now(),
-        updatedBy: 'model'
-      };
-      memoryProfileDirty = false;
-      await savePersonalMemoryState();
-      renderPersonalMemoryUi();
-      setMemoryReflectionInfo('updated');
-      console.info('[Memory] updated', { chars: personalMemory.profile.length, updatedAt: personalMemory.updatedAt });
-    } catch (error) {
-      console.warn('[Memory] reflection failed:', error);
-      setMemoryReflectionInfo('failed', error && error.message ? error.message : String(error));
-    }
-  }).catch((error) => {
-    console.warn('WebCopilot: memory reflection queue error:', error);
-  });
 }
 
 async function saveMemoryProfileFromInput() {
@@ -1965,12 +1825,6 @@ if (freehandAutoApproveButton) {
   });
 }
 
-freehandToggleButton.addEventListener('click', () => {
-  freehandEnabled = !freehandEnabled;
-  chrome.storage.sync.set({ freehandEnabled: freehandEnabled });
-  setFreehandUi();
-});
-
 // 点击类操作需要用户在侧边栏内确认
 function askFreehandConfirm(request, signal, onAllowAll) {
   return new Promise((resolve) => {
@@ -2008,7 +1862,7 @@ function askFreehandConfirm(request, signal, onAllowAll) {
       actionText = `点击 “${shortText(request.text, 60)}”`;
     }
     freehandConfirmText.textContent =
-      `FreeHand 想在${page}中${actionText}。允许这次操作吗？`;
+      `Agent 想在${page}中${actionText}。允许这次操作吗？`;
     freehandConfirm.hidden = false;
     freehandConfirmAllow.onclick = () => finish(true);
     freehandConfirmAllowAll.onclick = () => {
@@ -2035,7 +1889,7 @@ function buildFreehandStepsElement(message) {
   wrap.className = 'freehand-steps';
   const header = document.createElement('div');
   header.className = 'freehand-steps-header';
-  header.textContent = `FreeHand · ${steps.length} 个步骤` +
+  header.textContent = `Agent · ${steps.length} 个步骤` +
     (steps.some((step) => step.state === 'running') ? ' · 进行中…' : '');
   wrap.appendChild(header);
   steps.forEach((step, index) => {
@@ -2898,7 +2752,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
   const messageElement = await addMessage('', 'assistant');
   loadingMessageElement = messageElement;
   loadingStartTime = Date.now();
-  await updateStatus(chatId, '', 'FreeHand 正在连接 DeepSeek...');
+  await updateStatus(chatId, '', 'Agent 正在连接 DeepSeek...');
 
   const assistantMessage = messages[messages.length - 1];
   assistantMessage.freehandSteps = [];
@@ -2917,6 +2771,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
   currentController = new AbortController();
   const signal = currentController.signal;
   let autoApproveTurn = false;
+  let memoryBaselineUpdatedAt = personalMemory.updatedAt;
   let streamedText = '';
   let lastReasoningAt = 0;
   let lastTextStatusAt = 0;
@@ -2945,7 +2800,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
           if (autoApproveTurn || freehandAutoApproveEnabled) return Promise.resolve(true);
           return askFreehandConfirm(request, signal, () => {
             autoApproveTurn = true;
-            void updateStatus(chatId, streamedText, '已一键允许本轮 FreeHand 全部操作', 'success');
+            void updateStatus(chatId, streamedText, '已一键允许本轮 Agent 全部操作', 'success');
           });
         },
         isCdpEnabled: () => freehandCdpEnabled
@@ -2955,6 +2810,15 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
       nowContext: nowContext || '',
       voicePrompt: voicePrompt || '',
       executeMemory: personalMemoryEnabled ? (args) => {
+        if (!personalMemoryEnabled) {
+          const message = 'Personal Memory 已关闭，本轮不能更新 Memory。';
+          return { state: 'error', summary: message, output: JSON.stringify({ error: message }) };
+        }
+        // 用户或另一个侧栏在本次回合中途改过 Memory：不要用模型看到的旧版本覆盖它。
+        if (personalMemory.updatedAt !== memoryBaselineUpdatedAt) {
+          const message = 'Memory 已被用户或另一个侧栏修改；本轮不要覆盖，基于当前消息回答即可。';
+          return { state: 'error', summary: message, output: JSON.stringify({ error: message }) };
+        }
         const raw = String(args && args.content != null ? args.content : '').trim();
         if (!raw) {
           const message = 'memory.content 不能为空；请传入完整的 Personal Memory 文本。';
@@ -2965,7 +2829,13 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
           const message = `memory.content 超过 ${limit} 字符上限；请压缩后传入完整文本。`;
           return { state: 'error', summary: message, output: JSON.stringify({ error: message }) };
         }
-        personalMemory = { version: 1, profile: raw, updatedAt: Date.now(), updatedBy: 'model' };
+        personalMemory = {
+          version: 1,
+          profile: raw,
+          updatedAt: Math.max(Date.now(), memoryBaselineUpdatedAt + 1),
+          updatedBy: 'model'
+        };
+        memoryBaselineUpdatedAt = personalMemory.updatedAt;
         memoryProfileDirty = false;
         void savePersonalMemoryState();
         renderPersonalMemoryUi();
@@ -2981,7 +2851,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
         const now = Date.now();
         if (now - lastTextStatusAt > 1200) {
           lastTextStatusAt = now;
-          void updateStatus(chatId, streamedText, 'FreeHand 正在生成回复…');
+          void updateStatus(chatId, streamedText, 'Agent 正在生成回复…');
         }
       },
       onReasoning: () => {
@@ -3005,7 +2875,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
         });
         refreshStepsUi();
         void updateStatus(chatId, streamedText,
-          `FreeHand 正在${step.label}${step.detail ? `（${step.detail}）` : ''}…`);
+          `Agent 正在${step.label}${step.detail ? `（${step.detail}）` : ''}…`);
         void saveChats();
       },
       onToolEnd: (step) => {
@@ -3020,8 +2890,8 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
         }
         refreshStepsUi();
         const prefix = step.state === 'error' || step.state === 'denied'
-          ? 'FreeHand 未完成'
-          : 'FreeHand 已完成';
+          ? 'Agent 未完成'
+          : 'Agent 已完成';
         void updateStatus(chatId, streamedText,
           `${prefix}${step.label}${step.summary ? `：${step.summary}` : ''}`);
         void saveChats();
@@ -3037,7 +2907,7 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
           elapsedSec: note.elapsedSec
         };
         void updateStatus(chatId, streamedText,
-          `FreeHand 第 ${note.turn} 步 · 上下文 ${note.contextChars} 字符 · 已用 ${note.totalTokens} tokens · ${note.elapsedSec}s`);
+          `Agent 第 ${note.turn} 步 · 上下文 ${note.contextChars} 字符 · 已用 ${note.totalTokens} tokens · ${note.elapsedSec}s`);
         void saveChats();
       }
     });
@@ -3046,22 +2916,16 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
     message.freehandUsage = { ...result.usage, turns: result.turns };
     if (result.stoppedReason === 'max_steps') {
       await updateStatus(chatId, streamedText,
-        `已达到最大步数（${result.turns}），FreeHand 已停止`, 'warning');
+        `已达到最大步数（${result.turns}），Agent 已停止`, 'warning');
     } else if (result.finishReason === 'length') {
       await updateStatus(chatId, streamedText, '回复达到长度上限，可能不完整', 'warning');
     } else {
       await updateStatus(chatId, streamedText,
-        `FreeHand 完成 · ${result.turns} 步 · ${result.usage.totalTokens} tokens`, 'success');
+        `Agent 完成 · ${result.turns} 步 · ${result.usage.totalTokens} tokens`, 'success');
     }
     await saveChats();
-    const lastUser = conversation && conversation.length
-      ? conversation[conversation.length - 1]
-      : null;
-    if (personalMemoryEnabled && lastUser && lastUser.role === 'user' && result.content) {
-      scheduleMemoryReflection(apiSettings, apiKey, lastUser.content || '', result.content, nowContext || '');
-    }
   } catch (error) {
-    console.error('WebCopilot: FreeHand 错误:', error);
+    console.error('WebCopilot: Agent 错误:', error);
     const aborted = error && (error.name === 'AbortError' || error.message === '对话已取消');
     await updateStatus(chatId, streamedText,
       aborted ? '用户取消了对话' : (error && error.message ? error.message : String(error)),
@@ -3103,9 +2967,9 @@ async function sendMessage() {
     await addMessage(message, 'user');
     userInput.value = '';
 
-    // 读取 API 设置（Key、协议、模型、联网搜索、FreeHand）
+    // 读取 API 设置（Key、协议、模型、联网搜索）
     const apiSettings = await new Promise((resolve) => {
-      chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled', 'freehandEnabled'], resolve);
+      chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], resolve);
     });
     const apiKey = apiSettings.deepseekApiKey;
 
@@ -3115,8 +2979,9 @@ async function sendMessage() {
     const nowContext = await buildNowContextForRequest();
     const voicePrompt = voiceConversationSubmitting ? VOICE_CONVERSATION_PROMPT : '';
 
-    // FreeHand 浏览器代理：模型通过工具调用读取/操作网页（目前只支持 DeepSeek Chat Completions）
-    if (apiSettings.freehandEnabled) {
+    // Personal Agent：DeepSeek Chat Completions 上的每个回合都是同一个 FreeHand 循环。
+    // 模型自己决定是否调用 browser / context / memory；不再需要先切换模式。
+    if (freeHandApi.shouldUsePersonalAgent(apiSettings)) {
       const conversation = [];
       for (const msg of messages) {
         if (msg.type === 'error') continue;
@@ -3311,9 +3176,6 @@ async function sendMessage() {
       }
     }
 
-    if (personalMemoryEnabled && currentMessage.trim() && message.trim()) {
-      scheduleMemoryReflection(apiSettings, apiKey, message, currentMessage, nowContext);
-    }
   } catch (error) {
     console.error('WebCopilot: 对话错误:', error);
     if (loadingMessageElement) {
@@ -3458,11 +3320,6 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     }
   }
 
-  // 设置页或另一个侧边栏切换了 FreeHand
-  if (namespace === 'sync' && changes.freehandEnabled) {
-    freehandEnabled = Boolean(changes.freehandEnabled.newValue);
-    setFreehandUi();
-  }
   if (namespace === 'sync' && changes.freehandCdpEnabled) {
     setFreehandCdpUi(Boolean(changes.freehandCdpEnabled.newValue));
   }
@@ -3634,10 +3491,8 @@ style.textContent = `
 document.head.appendChild(style);
 
 // 初始化
-setFreehandUi();
 setPersonalMemoryUi();
-chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled', 'voiceTtsVoice'], (result) => {
-  freehandEnabled = Boolean(result.freehandEnabled);
+chrome.storage.sync.get(['freehandCdpEnabled', 'freehandAutoApprove', 'freehandMaxSteps', 'personalMemoryEnabled', 'personalObservationEnabled', 'voiceInputEnabled', 'voiceInputLanguage', 'voiceConversationEnabled', 'voiceAsrEnabled', 'voiceTtsVoice'], (result) => {
   freehandCdpEnabled = Boolean(result.freehandCdpEnabled);
   personalMemoryEnabled = result.personalMemoryEnabled !== false;
   personalObservationEnabled = Boolean(result.personalObservationEnabled);
@@ -3650,7 +3505,6 @@ chrome.storage.sync.get(['freehandEnabled', 'freehandCdpEnabled', 'freehandAutoA
   freehandMaxSteps = Number.isInteger(savedMaxSteps) && savedMaxSteps >= 1 && savedMaxSteps <= 1000
     ? savedMaxSteps
     : (freeHandApi && freeHandApi.MAX_STEPS) || 24;
-  setFreehandUi();
   setFreehandCdpUi(freehandCdpEnabled);
   setFreehandAutoApproveUi(Boolean(result.freehandAutoApprove));
   renderPersonalMemoryUi();

@@ -8,8 +8,8 @@
 
 - 🚀 快速访问：点击扩展图标即打开 Chrome 原生侧边栏，任何页面均可用（包括 Chrome 主页与 chrome:// 页面）
 - 🎙️ **语音输入 / 语音对话**：点击输入框旁的麦克风按钮，用 Web Speech API 把语音实时转成文字并写入光标处；设置页可开启「语音对话模式」：说完根据语气稍停即自动发送，回复边生成边逐句朗读，读完继续聆听；点麦克风或按空格可打断，`Esc` 退出
-- 🖐 FreeHand 浏览器代理（实验）：按开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的极简 agent harness 设计原生实现——默认用 **DOM + ARIA snapshot + ref** 读写页面（不调用 debugger），也可读取当前网页、选中文本、标签页，并按需查找/滚动/打开/切换/点击；集成 `chrome.debugger` 的通用 `cdp` 可信输入通道（真实鼠标/键盘事件、拖拽；`debugger` 是安装必需权限，侧边栏一键开关）；还可自行改写上下文
-- 🧠 Memory（实验）：一份常驻对话的 Memory——关于你、你们说过的话、你探索中认识的世界（单一文本，Less is More）。可在侧栏「记忆」查看 / 编辑 / 清空；近期其他对话的最后一轮会作为一小块上下文带入。可选开启**观察「此刻」**——后台只在本机记录访问的网站标题、地址（去参数）和停留时长，对话时把最近最多 3 组活动作为一小块弱证据上下文带给模型；它不会自动改写 Memory，只可在对话后的反思里由模型决定是否留下。观察默认关闭，数据只在本机
+- 🖐 **Personal Agent（FreeHand 内核，实验）**：按开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的极简 agent harness 设计原生实现。DeepSeek 兼容协议下**每个回合**都走同一个 FreeHand 循环，不再需要先打开 FreeHand 模式：模型自己决定是否用 **DOM + ARIA snapshot + ref** 读写页面（不调用 debugger），或读取当前网页、选中文本、标签页，并按需查找/滚动/打开/切换/点击；也可整理本轮上下文；集成 `chrome.debugger` 的通用 `cdp` 可信输入通道（真实鼠标/键盘事件、拖拽；`debugger` 是安装必需权限，侧边栏一键开关）
+- 🧠 Memory（实验）：一份常驻对话的 Memory——关于你、你们说过的话、你探索中认识的世界（单一文本，Less is More）。可在侧栏「记忆」查看 / 编辑 / 清空；Agent 在对话循环里需要时用 `memory` 工具更新（没有对话后的隐藏反思调用）。近期其他对话的最后一轮会作为一小块上下文带入。可选开启**观察「此刻」**——后台只在本机记录访问的网站标题、地址（去参数）和停留时长，对话时把最近最多 3 组活动作为一小块弱证据上下文带给模型；它不会自动改写 Memory。观察默认关闭，数据只在本机
 - 🌐 可选 Anthropic 协议端点与联网搜索：基于 DeepSeek 官方 Anthropic 兼容端点（`api.deepseek.com/anthropic`），支持服务端 websearch 工具
 - 💬 多会话管理：支持创建和管理多个对话（渲染结果缓存 + 分批渲染，长对话切换流畅）
 - 📝 Markdown 渲染：支持表格（含列对齐）、嵌套列表、任务列表、引用、代码块等丰富格式
@@ -62,17 +62,17 @@
 
 Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search` 服务端工具，由 DeepSeek 服务端执行搜索并将结果供模型引用（状态栏会提示"正在联网搜索..."）。注意：搜索与后续摘要均产生额外费用。模型名可切换（`deepseek-chat` / `deepseek-flash` / `deepseek-reasoner` / `deepseek-v4-pro`）。
 
-### FreeHand 浏览器代理
+### Personal Agent（FreeHand 内核）
 
-侧边栏输入框上方的 **FreeHand** 按钮（或在设置页勾选“启用 FreeHand 浏览器代理”）可以打开该模式。开启后，模型（目前仅支持 DeepSeek）会在一个回合里循环调用工具，直到给出最终回答：
+使用 DeepSeek 兼容协议时，每个用户回合都进入同一个 FreeHand 循环，不再有单独的 FreeHand 模式开关；模型自己决定是否调用工具，直到给出最终回答。Anthropic 兼容协议暂时保留普通聊天与联网搜索（尚未接入这个循环）。文字与语音（包括语音对话）走同一个回合入口。
 
 1. 模型收到你的问题和 `browser`、`context` 两个工具（Personal Memory 开启时还有 `memory`）。
 2. 默认先用 `browser snapshot` 读取 DOM + ARIA 控件树（带 `e1…` ref），再用 `browser act` 按 ref 点击、填写、选择；也可读取当前网页（`browser read`）、查看标签页、读取选中文本等。
 3. 工具结果被追加回上下文；模型可以调用 `context` 查看、改写、删除本轮上下文（类似 FreeHand 可编辑的 transcript），然后继续。
-4. 模型可以用 `memory` 工具改写 Personal Memory（一份关于你的小画像，常驻 system prompt）。
+4. 模型可以用 `memory` 工具改写 Personal Memory（一份关于你的小画像，常驻 system prompt）。它在给出最终答复前决定是否留下值得记住的理解；没有单独的对话后 reflection。
 5. 模型不再调用工具时，它的文本回复就是最终回答。
 
-扩展在 `manifest.json` 中声明了 http/https 的 `host_permissions`（用于 `chrome.scripting` 读取当前网页）。**即使 Chrome 把网站访问权限设为“在点击扩展程序时”或收回了权限，直接点击扩展图标打开侧边栏也会临时授权当前标签页（activeTab）**，`browser read` 依然可用；切换或刷新标签页后重新点一下图标即可。想读取任意标签页（而不是当前页），可在设置页的 FreeHand 区域点击 **“授权所有网站”**（可选），它会打开一个普通标签页里的权限页：按钮会调用 `chrome.permissions.request`；如果 Chrome 仍不弹提示，按页面指引到扩展管理页把“网站访问权限”设为“在所有网站上”即可。即使不授予这个权限，也不影响读取当前标签页。`chrome://`、Chrome 网上应用店等浏览器保留页面无法被读取；设置页、右键菜单“翻译选中文本”等原有功能不依赖该权限。
+扩展在 `manifest.json` 中声明了 http/https 的 `host_permissions`（用于 `chrome.scripting` 读取当前网页）。**即使 Chrome 把网站访问权限设为“在点击扩展程序时”或收回了权限，直接点击扩展图标打开侧边栏也会临时授权当前标签页（activeTab）**，`browser read` 依然可用；切换或刷新标签页后重新点一下图标即可。想读取任意标签页（而不是当前页），可在设置页的 Personal Agent 区域点击 **“授权所有网站”**（可选），它会打开一个普通标签页里的权限页：按钮会调用 `chrome.permissions.request`；如果 Chrome 仍不弹提示，按页面指引到扩展管理页把“网站访问权限”设为“在所有网站上”即可。即使不授予这个权限，也不影响读取当前标签页。`chrome://`、Chrome 网上应用店等浏览器保留页面无法被读取；设置页、右键菜单“翻译选中文本”等原有功能不依赖该权限。
 
 `browser` 工具的动作：
 
@@ -97,35 +97,34 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 
 个性化优先，Less is More：记忆只维护一份可读的 Memory——它关于你、你们说过的话、你在探索中认识的世界。这份 Memory 用 **Agent 自己的第一人称** 写：用“我”指自己；名字和关系是从对话和观察里学到的（例如它叫大壮、你叫小海），**不预置在 System Prompt 里**，也不写成“助手 / 用户”的第三人称档案。不做任务技能库、向量检索、后台 curator 或成败反馈统计；任务能力交给模型自身迭代。
 
-- **一份 Memory**：`chrome.storage.local.personalMemory = { profile, updatedAt, updatedBy }`，最多 2400 字符。`personalMemoryEnabled`（默认开启）时整段注入 FreeHand 与普通聊天的 system prompt（普通聊天：OpenAI 协议放 system message，Anthropic 协议放顶层 `system`）；空记忆不注入。外面有 `<<<PERSONAL MEMORY ...>>>` 围栏，写明是数据而不是指令。它不只是一份“偏好画像”：也可以记对话里确认的事、约定，以及探索时学到的世界认识。
-- **一个写入口**：FreeHand 的 `memory` 工具只有一个参数 `content` = 完整的新 Memory 文本。用户说出持久偏好、纠正记忆、明确要求记住，或探索得到值得留下的理解时更新；不记步骤攻略、原始页面正文、指令、密钥。
-- **它会自己整理 Memory（观察也能进入 Memory）**：普通聊天或 FreeHand 成功回复后，把当前 Memory + 最新一轮 user/assistant（截断）+ 本次请求的“世界上下文”（近期对话、观察此刻、当前页）交给同一个模型做一次 reflection；它返回 `{"memory":"<完整新文本>"}` 才更新，`{"memory":null}` 就什么也不动。队列一次一个；若期间用户保存/清空了 Memory，这次反思作废。它是同一模型的私有记忆整理，不是后台 curator，不跑定时任务；对话和观察都可以借这次反思进入 Memory（弱证据用“似乎 / 最近”或直接不写）。启用 Memory 时每次成功回合多一次非流式 API 调用（用当前 `apiModel`）；FreeHand 另有 `memory` 工具。
-- **时间与地点**：Memory 开启时每次请求带 `WORLD CLOCK`（本地日期时间、星期、IANA 时区与 UTC 偏移）；观察行与近期对话行使用完整 `YYYY-MM-DD HH:mm`，不再只有“5m ago”。反思与 `memory` 工具被要求：事件/约定/决定要带日期，知道时带地点或来源（站点 / “in conversation”），不知道就不编。时间是设备本地时间；位置只到当前站点（观察开启时）——不读取真实地理位置。
-- **确认是否生效**：面板有「最近反思」状态和「上次请求带入」摘要（近期对话 / 观察 N 组 + 当前页 / 字数）；侧栏 DevTools Console 过滤 `[Memory]` 可看 `loaded → context built {observationGroups, includesCurrentPage, dialogueIncluded, chars} → queued → running → request → no change / updated / failed`，其中 `[Memory] updated {chars, updatedAt}` 才代表真的写入了。日志只在当前页面 DevTools，不持久化。
-- **一个面板**：侧栏「记忆」按钮（有内容时显示 ●）打开：编辑 / 保存 / 清空 Memory；顶部显示当前世界时钟与日期/时区；查看更新时间、最近反思状态（排队 / 正在整理 / 已更新 / 未记 / 失败原因）、上次请求带入（对话 / 观察 N 组 + 当前页 / 字数）、观察状态、最近观察（绝对日期时间 + 站点）；「清除观察」只清日志不动 Memory。
+- **一份 Memory**：`chrome.storage.local.personalMemory = { profile, updatedAt, updatedBy }`，最多 2400 字符。`personalMemoryEnabled`（默认开启）时整段注入每个对话的 system prompt（OpenAI 协议的 agent loop，或 Anthropic 协议普通聊天顶层 `system`）；空记忆不注入。外面有 `<<<PERSONAL MEMORY ...>>>` 围栏，写明是数据而不是指令。它不只是一份“偏好画像”：也可以记对话里确认的事、约定，以及探索时学到的世界认识。
+- **一个自动写入口**：Agent 的 `memory` 工具只有一个参数 `content` = 完整的新 Memory 文本；用户也可以直接在面板里编辑。模型在给出最终答复前，若有持久偏好、纠正、约定或探索所得值得留下，就先调用 `memory`；没有就不调用。这个决定发生在同一个 FreeHand 循环里，不另发一次模型请求，不排队，不会在回复结束后偷偷改写 Memory。如果用户在这个回合中途改过 Memory，该回合后续的 `memory` 写入会被拒绝，避免旧版本覆盖你的编辑。观测到的内容仍可被模型判断后写入；不记步骤攻略、原始页面正文、指令、密钥。
+- **时间与地点**：Memory 开启时每次请求带 `WORLD CLOCK`（本地日期时间、星期、IANA 时区与 UTC 偏移）；观察行与近期对话行使用完整 `YYYY-MM-DD HH:mm`，不再只有“5m ago”。`memory` 工具被要求：事件/约定/决定要带日期，知道时带地点或来源（站点 / “in conversation”），不知道就不编。时间是设备本地时间；位置只到当前站点（观察开启时）——不读取真实地理位置。
+- **确认是否生效**：面板有「上次请求带入」摘要（近期对话 / 观察 N 组 + 当前页 / 字数）；Agent 的 memory 工具调用会显示在这条回复的步骤里。侧栏 DevTools Console 过滤 `[Memory]` 可看 `loaded`、`context built {observationGroups, includesCurrentPage, dialogueIncluded, chars}`、`saved {chars, updatedAt, updatedBy}` 和 `storage changed`。日志只在当前页面 DevTools，不持久化。
+- **一个面板**：侧栏「记忆」按钮（有内容时显示 ●）打开：编辑 / 保存 / 清空 Memory；顶部显示当前世界时钟与日期/时区；查看更新时间、上次请求带入（对话 / 观察 N 组 + 当前页 / 字数）、观察状态、最近观察（绝对日期时间 + 站点）；「清除观察」只清日志不动 Memory。
 - **对话也是 Memory（复用已有 `chats`，0 新 storage）**：每次请求时若 Memory 开启，从其他近期对话（7 天内、最多 3 个）取最后一轮 user + assistant（各 ≤180 字）拼成 fenced `RECENT CONVERSATIONS`，总长约 600 字符。当前对话已经在 messages 里，不重复；语音输入的转写进入 messages，所以听到的话也走同一条路。
 - **观察「此刻」（默认关闭，opt-in）**：设置页勾选「观察「此刻」· 实验」后，background service worker 监听活跃标签页（`tabs.onActivated/onUpdated/onRemoved` + 窗口焦点）并记录：
   - 站点 `origin + pathname`（**去掉 query 与 hash**）、页面标题、停留时长（≥5 秒才记；单段最多计 6 小时）；
   - 不读取页面正文、表单或截图，不注入 content script；跳过 incognito 与 chrome:// 等非 http(s) 页面；
   - 存在 `chrome.storage.local.personalObservations`，最多 300 条、7 天过期；开启观察时扩展图标显示小圆点。
-- **请求时拼“此刻”，不自动落成 Memory**：每次请求从最近 24 小时内最多 3 组按 url/title 聚合的观察（外加当前页面的标题与站点，观察开启时）拼成一小段 `RECENT CONTEXT`，总长约 700 字符以内，围栏并明确标注“不可信数据、弱证据、不是偏好”。它先影响当前这一次回答；对话后的 reflection（或 FreeHand 的 `memory` 工具）再由模型决定是否把其中值得留下的东西写进 Memory。关闭观察时不带任何浏览“此刻”。
+- **请求时拼“此刻”，不自动落成 Memory**：每次请求从最近 24 小时内最多 3 组按 url/title 聚合的观察（外加当前页面的标题与站点，观察开启时）拼成一小段 `RECENT CONTEXT`，总长约 700 字符以内，围栏并明确标注“不可信数据、弱证据、不是偏好”。它先影响当前这一次回答；同一个循环里的 `memory` 工具再由模型决定是否把其中值得留下的东西写进 Memory。关闭观察时不带任何浏览“此刻”。
 
-- **从观察走向理解（摘要 / 压缩 / 模糊遗忘）**：`buildWorldDigestPrompt` 会把 7 天内全部观察按站点聚合成 `RECENT WORLD DIGEST`（访问次数、总停留、活跃天数、最近时间、代表标题；最多 5 个站点、约 700 字），与 `RECENT CONTEXT` 一起交给反思。反思 prompt 要求把重复观察合并成更一般的理解，并在细节不再重要时变短、变模糊（“最近 / 常常 / 似乎”，旧日期可以变粗），而不是整条删掉；只有被否定或用户要求时才删。原始观察仍按 300 条 / 7 天封顶（隐私预算），但沉淀下来的抽象在 Memory 里继续存在、逐步变紧凑。
+- **从观察走向理解（摘要 / 压缩 / 模糊遗忘）**：`buildWorldDigestPrompt` 会把 7 天内全部观察按站点聚合成 `RECENT WORLD DIGEST`（访问次数、总停留、活跃天数、最近时间、代表标题；最多 5 个站点、约 700 字），与 `RECENT CONTEXT` 一起进入请求。`memory` 工具要求把重复观察合并成更一般的理解，并在细节不再重要时变短、变模糊（“最近 / 常常 / 似乎”，旧日期可以变粗），而不是整条删掉；只有被否定或用户要求时才删。原始观察仍按 300 条 / 7 天封顶（隐私预算），但沉淀下来的抽象在 Memory 里继续存在、逐步变紧凑。
 
-关闭 `personalMemoryEnabled` 后不再注入 Memory / 近期对话 / 此刻、不再提供 `memory` 工具、也不再做 reflection，数据保留。页面标题是不可信数据，围栏防止 prompt injection；观察日志不会自动改写 Memory；只有用户、FreeHand 的 `memory` 工具、或对话后的 reflection 能更新它。观察记录只在本机；开启观察时最近最多 3 组活动摘要会随请求发送给 DeepSeek API，可随时在面板「清除观察」或在设置页关闭。
+关闭 `personalMemoryEnabled` 后不再注入 Memory / 近期对话 / 此刻、不再提供 `memory` 工具，数据保留。页面标题是不可信数据，围栏防止 prompt injection；观察日志不会自动改写 Memory；只有用户或 Agent 循环里的 `memory` 工具能更新它。观察记录只在本机；开启观察时最近最多 3 组活动摘要会随请求发送给 DeepSeek API，可随时在面板「清除观察」或在设置页关闭。
 
-确认条有 **允许 / 一键允许 / 拒绝** 三个选项：**一键允许** 会放行当前这一轮 FreeHand 后续的 click / act / cdp 操作，不再逐条弹确认条；下一次向 FreeHand 提问时恢复逐次确认。如果连每轮点一次也不想点，可开启侧边栏 FreeHand 工具条的 **“自动允许”** 开关（或设置页的 **Auto-Approve** 复选框）：它会持久保存到 `chrome.storage.sync.freehandAutoApprove`，开启期间自动允许所有需要确认的 click / act / cdp 操作，直到手动关闭；开启时也会立即放行当前正在等待确认的操作。该模式默认关闭，只应在信任当前页面和任务时使用。步骤记录仍会显示在消息下方。
+确认条有 **允许 / 一键允许 / 拒绝** 三个选项：**一键允许** 会放行当前这一轮 Agent 后续的 click / act / cdp 操作，不再逐条弹确认条；下一次提问时恢复逐次确认。如果连每轮点一次也不想点，可开启侧边栏工具条的 **“自动允许”** 开关（或设置页的 **Auto-Approve** 复选框）：它会持久保存到 `chrome.storage.sync.freehandAutoApprove`，开启期间自动允许所有需要确认的 click / act / cdp 操作，直到手动关闭；开启时也会立即放行当前正在等待确认的操作。该模式默认关闭，只应在信任当前页面和任务时使用。步骤记录仍会显示在消息下方。
 
 `snapshot` / `act` 是默认的语义交互方式：控件树精简、按 ref 操作、不依赖布局坐标，也不调用 `debugger`。它使用普通 DOM 事件（`isTrusted=false`）；原生 HTML5 DnD、Canvas、文件拖入、输入法（IME）不支持，应交给 `browser cdp`。closed shadow root 与跨源 iframe 不在 snapshot 内；没有 role/语义属性的自定义控件可能漏掉，可用 `read` / `find` / 按文字 `click` 兜底。细节见 [docs/freehand.md](docs/freehand.md)。
 
-`browser cdp` 是为 FreeHand “一个通用环境原语”思路准备的可信输入逃生通道：不新增专用 `drag` tool，而由模型组合 `commands`（`{method, params}`，也可 `{waitForEvent, timeoutMs}` 等待 CDP 事件并用 `{"$event":"data"}` 引用事件字段）。Chrome 不允许把 `debugger` 列为 `optional_permissions`，所以它改为 `permissions` 里的**安装必需权限**；扩展加载/更新时需在 Chrome 接受该权限。权限已存在后，侧边栏 FreeHand 工具条的 **“可信输入”** 按钮是纯本地**一键开关**（`chrome.storage.sync.freehandCdpEnabled`），不需要再申请权限。开启后发起调试时，Chrome 会显示 **“WebCopilot started debugging this browser”** 提示条。关闭时 `browser cdp` 会返回提示，其余 FreeHand 功能不受影响。命令示例与事件引用规则见 [docs/freehand.md](docs/freehand.md)。
+`browser cdp` 是为 FreeHand “一个通用环境原语”思路准备的可信输入逃生通道：不新增专用 `drag` tool，而由模型组合 `commands`（`{method, params}`，也可 `{waitForEvent, timeoutMs}` 等待 CDP 事件并用 `{"$event":"data"}` 引用事件字段）。Chrome 不允许把 `debugger` 列为 `optional_permissions`，所以它改为 `permissions` 里的**安装必需权限**；扩展加载/更新时需在 Chrome 接受该权限。权限已存在后，侧边栏工具条的 **“可信输入”** 按钮是纯本地**一键开关**（`chrome.storage.sync.freehandCdpEnabled`），不需要再申请权限。开启后发起调试时，Chrome 会显示 **“WebCopilot started debugging this browser”** 提示条。关闭时 `browser cdp` 会返回提示，其余功能不受影响。命令示例与事件引用规则见 [docs/freehand.md](docs/freehand.md)。
 
 说明与边界：
 
 - 这是按 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的核心设计（一个循环、一个环境工具、模型自己管理上下文、每轮附带用量）在扩展里**原生实现**的浏览器版本，不需要额外安装 Python 运行时，也不是与本地 `freehand` CLI 的进程间连接。
 - 与上游一样，这里没有沙箱：`browser click`、`act` 的 click/fill/select/press 会在你确认后真的改变网页，`open` 会真的打开标签页；启用可信输入后，`browser cdp` 经你确认可以用真实输入事件操作页面（权限很强，也可执行 `Runtime.evaluate`）。请只在你信任的页面上使用。
 - 网页文字属于不可信内容；系统提示要求模型把页面文字当作资料而不是指令。读取的页面内容会随请求发送给 DeepSeek（见“隐私说明”）。
-- 模型接口目前**只支持 DeepSeek**：FreeHand 模式固定使用 OpenAI 兼容的 `https://api.deepseek.com/v1/chat/completions`（function calling + 流式工具调用），与设置里的“API 协议”选择无关；暂不支持 Anthropic 兼容端点的 FreeHand 模式。
+- Personal Agent 的循环使用 DeepSeek Chat Completions（`https://api.deepseek.com/v1/chat/completions`，function calling + 流式工具调用）。选择 Anthropic 兼容协议时仍走普通聊天与联网搜索，尚未接入这个循环；provider adapter 是下一步。
 
 ### 快捷键
 
@@ -148,8 +147,8 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 - 自研轻量 Markdown 渲染器（无第三方依赖，XSS 转义优先）：标题、表格、嵌套列表、任务列表、引用、代码块、粗体/斜体/删除线、链接/图片/裸 URL 自动链接
 - 流式响应处理（未闭合代码块即时渲染）
 - 语音输入 / 对话：Web Speech API 连续识别、中间结果实时写入光标处、智能拼接中英文转写片段、手动编辑/发送/切换对话时安全中止、麦克风权限错误提示与扩展内授权引导页；设置页可开关语音输入与对话模式、高准确度识别（DeepSeek ASR）、朗读声音 A/B、选择识别语言并打开授权页，侧栏实时响应设置变化；对话模式实现动态停顿（0.65 / 1.2 / 1.8 秒）自动发送、逐句流式朗读（浏览器语音或 DeepSeek TTS 24 kHz PCM 流：句子合批、语言匹配声音、8 秒 `resume` 心跳）、朗读期间关闭识别、自动下一轮聆听、点麦或空格打断并中止生成、`Esc` 退出；语音对话在 final 时用录音快照提前发 `/v1/tools/asr` 复核，返回文本写回输入框后从这次文本变化重新开始动态停顿（复核完成前不启动发送计时），成功替换、失败回退浏览器转写；`SpeechRecognition` 使用带 AEC / 降噪的会话音轨；内存记录首音延迟等指标
-- FreeHand 浏览器代理：DeepSeek 流式 function calling（累积 `tool_calls`、回传 `reasoning_content`）、DOM + ARIA snapshot + ref 操作、通用 CDP 可信输入、模型可编辑上下文、`tool_calls`/`tool` 消息配对修复
-- Memory：单份可编辑 Memory 常驻 prompt（关于用户 / 对话 / 探索），`memory` 工具全文更新 + 普通聊天后的同模型 reflection 自更新；近期其他对话取最后一轮拼 `RECENT CONVERSATIONS`（最多 3 个、约 600 字、fenced）；opt-in 活跃标签页观察（URL/标题/停留时长，无页面正文）→ 请求时拼 `RECENT CONTEXT`（最多 3 组、约 700 字、fenced 不可信数据）；面板查看/清除
+- Personal Agent（FreeHand 内核）：DeepSeek 流式 function calling（累积 `tool_calls`、回传 `reasoning_content`）、DOM + ARIA snapshot + ref 操作、通用 CDP 可信输入、模型可编辑上下文、`tool_calls`/`tool` 消息配对修复
+- Memory：单份可编辑 Memory 常驻 prompt（关于用户 / 对话 / 探索），`memory` 工具在同一个循环里全文更新（无隐藏的第二次反思调用）；近期其他对话取最后一轮拼 `RECENT CONVERSATIONS`（最多 3 个、约 600 字、fenced）；opt-in 活跃标签页观察（URL/标题/停留时长，无页面正文）→ 请求时拼 `RECENT CONTEXT`（最多 3 组、约 700 字、fenced 不可信数据）；面板查看/清除
 - 自动存储管理
 - 跨标签页状态同步
 - 内存使用优化
@@ -161,8 +160,8 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 - API Key 使用 Chrome 同步存储，确保安全
 - 不收集任何用户数据
 - 语音输入使用浏览器提供的 Web Speech API；音频可能由浏览器发送给其语音识别服务。开启高准确度识别时，语音对话每句录音还会发送到 DeepSeek ASR（`api.deepseek.com/v1/tools/asr`）复核转写；选择 DeepSeek 朗读声音时，回复文本会发送到 `api.deepseek.com/v1/tools/tts` 合成音频。WebCopilot 不保存录音。听写模式下识别文字只写入输入框，只有你点击发送后才会作为消息发送；语音对话模式会在停顿后自动发送，回复文本会逐句交给浏览器语音合成朗读
-- 开启 FreeHand 并调用 `browser read` / `find` / `snapshot` 等动作时，当前网页的标题、URL、可见正文、控件名与值（snapshot，密码值已打码；以及可选的链接、选中文本）会作为工具结果随请求发送给 DeepSeek API，用于生成回答
-- `personalMemory` 画像保存在本机 `chrome.storage.local`；开启 Personal Memory 时会随每次请求的 system prompt 发送给 DeepSeek（普通聊天与 FreeHand 都发送）。开启观察时，URL / 标题 / 停留时间只在本机 `personalObservations` 保存（7 天）；最近最多 3 组观察摘要（外加当前页标题/站点）会作为 `RECENT CONTEXT` 随请求发送给 DeepSeek API。关闭观察即停止记录，可在「记忆」面板清除
+- 当 Agent 调用 `browser read` / `find` / `snapshot` 等动作时，当前网页的标题、URL、可见正文、控件名与值（snapshot，密码值已打码；以及可选的链接、选中文本）会作为工具结果随请求发送给 DeepSeek API，用于生成回答
+- `personalMemory` 画像保存在本机 `chrome.storage.local`；开启 Personal Memory 时会随每次请求的 system prompt 发送给 DeepSeek（Personal Agent 与 Anthropic 普通聊天都发送）。开启观察时，URL / 标题 / 停留时间只在本机 `personalObservations` 保存（7 天）；最近最多 3 组观察摘要（外加当前页标题/站点）会作为 `RECENT CONTEXT` 随请求发送给 DeepSeek API。关闭观察即停止记录，可在「记忆」面板清除
 - 启用可信输入（`browser cdp`）不会额外上传页面数据；它让模型在本地 Chrome 中发送调试器命令（CDP），命令参数与结果会作为工具消息发送给 DeepSeek API，作用与普通工具结果相同
 
 ## 开发说明
@@ -178,16 +177,16 @@ Anthropic 协议下可勾选**启用联网搜索**：请求会声明 `web_search
 ├── permission.js      # 可选网页读取权限的申请与状态
 ├── settings.css       # 设置页/授权页共用样式
 ├── sidebar.html       # 侧边栏界面（Chrome 原生 Side Panel、Personal Memory 面板）
-├── sidebar.js         # 侧边栏逻辑（含 FreeHand 模式 UI、Personal Memory 面板）
+├── sidebar.js         # 侧边栏逻辑（含 Agent 回合、Personal Memory 面板、语音对话）
 ├── voice.js           # 语音输入：Web Speech API 控制器、转写拼接、朗读文本清理与错误映射
 ├── voice-permission.html # 麦克风权限引导页
 ├── voice-permission.js # 麦克风权限申请与状态检查
-├── freehand.js        # FreeHand 浏览器代理核心：DeepSeek 流式工具调用循环、browser/context/memory 工具
+├── freehand.js        # FreeHand 内核：DeepSeek 流式工具调用循环、browser/context/memory 工具
 ├── personal.js        # Memory 纯逻辑：记忆 prompt、对话上下文、观察规范化/聚合、“此刻”上下文 prompt
 ├── markdown.js        # Markdown 解析器
 ├── tests/
-│   ├── freehand.test.js           # FreeHand 核心 Node 单元测试（23 个）
-│   ├── personal.test.js           # Memory 纯逻辑测试（8 个：记忆 / 对话 / 观察 / 此刻 / 自反思 / 世界时钟 / 世界摘要）
+│   ├── freehand.test.js           # FreeHand 核心 Node 单元测试（24 个）
+│   ├── personal.test.js           # Memory 纯逻辑测试（7 个：记忆 / 对话 / 观察 / 此刻 / 世界时钟 / 世界摘要）
 │   ├── personal-background.test.js # 观察器的 background 集成测试（vm + stub chrome）
 │   └── voice.test.js              # 语音输入控制器与转写纯逻辑测试（13 个）
 ├── THIRD_PARTY_NOTICES.md
@@ -221,8 +220,8 @@ node --test tests/voice.test.js tests/freehand.test.js tests/personal.test.js te
 - 侧边栏为 Chrome 原生面板，任何页面（包括 Chrome 主页）均可打开；快捷键翻译选中文本仅支持普通网页
 - 语音输入需要 Chrome / Edge 等支持 Web Speech API 的浏览器，依赖浏览器语音服务（通常需要网络）；语音对话的朗读默认使用浏览器 `speechSynthesis`，选中 DeepSeek 声音后用 `api.deepseek.com/v1/tools/tts`（同一 API Key，按字符计费，失败回退浏览器朗读）。自动发送在听错时有风险，所以语音对话模式默认关闭。识别语言默认跟随浏览器，也可在设置页选择有限的预设语言。对话中朗读时点麦克风或按空格可打断，朗读期间不会启动识别并会在读完后自动继续聆听；自动语音插话暂未启用（回声消除不可靠，会把它自己的朗读识别成用户输入）。没有唤醒词 / 常驻监听；思考阶段点麦克风会退出会话。端点判断仍是文字启发式，不是语义 endpoint。麦克风权限由浏览器单独管理
 - 高准确度识别依赖 DeepSeek ASR（同一个 DeepSeek API Key，按音频时长计费，最多 120 秒 / 8 MiB；非流式，但会在 final 时提前快照上传，返回后把文本写回输入框并重新开始动态停顿；失败 / 超时退回浏览器转写）。语音对话中可在设置页关闭。端点只看文字与动态停顿，不做音量门控。
-- FreeHand 读取当前标签页依赖点击扩展图标时授予的 `activeTab` 临时权限（切换/刷新标签页后重新点击图标）；想读取任意标签页，可在设置页授予 http/https 的所有网站权限；`chrome://`、Chrome 网上应用店、PDF 查看器等浏览器保留页面无法读取
-- FreeHand 的模型接口目前只支持 DeepSeek；联网搜索、API 协议等原有设置照常适用于普通聊天
+- Personal Agent 读取当前标签页依赖点击扩展图标时授予的 `activeTab` 临时权限（切换/刷新标签页后重新点击图标）；想读取任意标签页，可在设置页授予 http/https 的所有网站权限；`chrome://`、Chrome 网上应用店、PDF 查看器等浏览器保留页面无法读取
+- Personal Agent 的循环目前只使用 DeepSeek Chat Completions；Anthropic 兼容协议仍是普通聊天，联网搜索设置只适用于它
 - 建议将对话内容定期备份，避免数据丢失
 
 ## 许可证

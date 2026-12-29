@@ -72,17 +72,11 @@
             <span class="card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 3 7.5 17 2.4-6.1L20 11.5Z"/></svg>
             </span>
-            <h2>FreeHand 浏览器代理</h2>
+            <h2>Personal Agent</h2>
           </div>
-          <span class="card-tag accent">实验</span>
+          <span class="card-tag accent">FreeHand 内核</span>
         </div>
-        <label class="toggle-row" for="freehandEnabled">
-          <input type="checkbox" id="freehandEnabled">
-          <span class="toggle-copy">
-            <span class="toggle-title">启用 FreeHand 模式</span>
-            <span class="toggle-desc">模型可读取网页、标签页与选中文本，并按需查找、滚动、打开或点击（需要时先确认）。</span>
-          </span>
-        </label>
+        <p class="hint">DeepSeek 兼容协议下，每个回合都走同一个 FreeHand 循环：模型自己决定是否读网页、整理上下文或更新 Memory。写操作仍需确认；Anthropic 协议暂时保留普通聊天与联网搜索。</p>
         <label class="toggle-row" for="freehandAutoApprove">
           <input type="checkbox" id="freehandAutoApprove">
           <span class="toggle-copy">
@@ -105,7 +99,7 @@
           </div>
           <button type="button" id="grantPagePermission" class="btn ghost">授权所有网站</button>
         </div>
-        <p class="hint">FreeHand 仅使用 DeepSeek Chat Completions 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
+        <p class="hint">Personal Agent 使用 DeepSeek Chat Completions 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
       </section>
 
       <section class="card">
@@ -122,7 +116,7 @@
           <input type="checkbox" id="personalMemoryEnabled" checked>
           <span class="toggle-copy">
             <span class="toggle-title">Memory · 对话与探索</span>
-            <span class="toggle-desc">一份常驻普通聊天与 FreeHand 的 Memory：关于你、你们说过的话、探索世界时认识的东西。它由你、FreeHand 的 memory 工具或对话后的反思更新，观察不会自动改写它。可在侧栏「记忆」里查看、编辑或清空；关闭后不再注入 prompt，也不再提供 memory 更新工具。</span>
+            <span class="toggle-desc">一份常驻每个对话的 Memory：关于你、你们说过的话、探索世界时认识的东西。它由你或 Agent 在对话循环里的 memory 工具更新，观察不会自动改写它。可在侧栏「记忆」里查看、编辑或清空；关闭后不再注入 prompt，也不再提供 memory 更新工具。</span>
           </span>
         </label>
         <label class="toggle-row" for="personalObservationEnabled">
@@ -206,7 +200,7 @@
       <button id="clearButton" class="btn danger" style="display: none;">清除 API Key</button>
     </div>
     <div id="status" class="status" role="status"></div>
-    <p class="footnote">对话数据保存在本地 · 网页内容仅在 FreeHand 读取时发送给 DeepSeek</p>
+    <p class="footnote">对话数据保存在本地 · 网页内容仅在 Agent 读取时发送给 DeepSeek</p>
   </div>
   <script src="popup.js"></script>
 </body>

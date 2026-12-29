@@ -1,8 +1,8 @@
-# FreeHand 浏览器代理
+# FreeHand · Personal Agent 内核
 
-WebCopilot 的 FreeHand 模式是对开源 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) harness 的
-浏览器原生移植。它**不依赖**本地 Python
-运行时，也不启动本地 FreeHand 服务；扩展自己在侧边栏里运行同一套思路：
+WebCopilot 的 Personal Agent 以 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) harness 为内核，
+是它的浏览器原生移植。它**不依赖**本地 Python 运行时，也不启动本地 FreeHand 服务；扩展自己在侧边栏里运行同一套思路。
+使用 DeepSeek 兼容协议时，**每个用户回合都进入这个循环**，不再有单独的 FreeHand 模式开关；Anthropic 兼容协议暂时保留普通聊天与联网搜索：
 
 | FreeHand 上游 | WebCopilot |
 | --- | --- |
@@ -12,7 +12,7 @@ WebCopilot 的 FreeHand 模式是对开源 [microsoft/FreeHand](https://github.c
 | 会话之外的 Personal Memory | 单份可编辑画像 + 可选的观察日志（请求时拼一小块“此刻”上下文，见下文） |
 | 每轮追加轮次、上下文大小、tokens、耗时 | `[freehand] turn N · context … chars · tokens … · elapsed …s` |
 | 模型自己决定何时结束（不调用工具） | 模型返回不带 `tool_calls` 的文本回复即结束 |
-| 多个模型供应商 | 目前只有 DeepSeek（OpenAI 兼容 Chat Completions） |
+| 多个模型供应商 | 目前只有 DeepSeek（OpenAI 兼容 Chat Completions）；Anthropic 兼容协议尚未接入循环 |
 
 ## 数据流
 
@@ -33,7 +33,7 @@ POST https://api.deepseek.com/v1/chat/completions
 有 tool_calls
       ▼
 把 assistant(tool_calls, reasoning_content) 追加进上下文
-对每个调用：执行 browser / context 工具 → 追加 role: 'tool' 消息
+对每个调用：执行 browser / context / memory 工具 → 追加 role: 'tool' 消息
       ▼
 追加 `[freehand] turn …` 用量提示（user 消息）
       ▼
@@ -48,7 +48,7 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 侧边栏页面重载 / 重开（或扩展被 reload）后，内存里原来的 `runFreeHandAgent` 循环已经不存在。运行中的
 侧边栏实例用 `chrome.storage.session` 的心跳标明自己还活着（`freehandActiveRun:<instance>`）；`loadChats`
 读到没有心跳的残留 `status.type === "info"` / `freehandSteps[].state === "running"` 时，会把它标成
-「FreeHand 运行已中断…」并把 running 步骤记为 `error`，不再留一个永远不会结束的转圈状态。
+「Agent 运行已中断…」并把 running 步骤记为 `error`，不再留一个永远不会结束的转圈状态。
 背景与 log 证据：[2026-12-27 FreeHand CDP 卡死状态归档](bugs/2026-12-27-freehand-cdp-stuck-status.md)。
 
 每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（`tool_choice: 'auto'`）；harness 不规定
@@ -200,31 +200,30 @@ FreeHand 工具条的“可信输入”按钮是纯本地的**一键开关**（`
 - `repairEditableMessages` 在每次工具轮之后运行：丢弃孤立 `tool`、为缺少结果的 `tool_call` 补占位结果、
   丢弃空的 assistant。
 
-### `memory`（Memory 的唯一写入口）
+### `memory`（Memory 的自动写入）
 
 Memory 是一份小而可读的持续记忆：关于你、你们说过的话、你在探索中认识的世界；以自己第一人称（“我”）写；名字和关系不在 system prompt 预置，只从对话/记忆里学到的称呼来写；不写“助手 / 用户”档案；没有 kind / index /
 search / feedback，也不做任务技能库。
 
 - system prompt：`personalMemoryEnabled`（sync，默认开）时，`buildSystemPrompt` 在 FreeHand 的 prompt 后追加
-  `PERSONAL MEMORY — what you know` 段（空记忆不追加）。普通聊天用同一份 profile：
-  `buildApiRequest(..., personalPrompt)`（OpenAI 协议 system message，Anthropic 协议顶层 `system`）。
+  `PERSONAL MEMORY — what you know` 段（空记忆不追加）。Anthropic 协议普通聊天也读同一份 profile：
+  `buildApiRequest(..., personalPrompt)` 放顶层 `system`。
 - `memory` 工具只有一个参数 `content` = 完整的新 Memory 文本；仅在 `personalMemoryEnabled && executeMemory` 时进入
-  tools，否则仍是 `[browser, context]`。模型在用户说出持久偏好、纠正记忆、明确要求记住，或探索得到值得
-  留下的理解时写；保留未改部分。
+  tools，否则仍是 `[browser, context]`。模型在用户说出持久偏好、纠正记忆、明确要求记住时写；并在给出最终答复前
+  考虑这轮交流或探索是否带来值得留下的理解——有就先调用 `memory`，没有就不调用。保留未改部分。
 - 存储：`chrome.storage.local.personalMemory = { version:1, profile, updatedAt, updatedBy }`，
   `PROFILE_MAX_CHARS = 2400`，`updatedBy` = user / model（旧的 curator 值仅作兼容显示）。侧栏 `executeMemory`
   校验非空和长度后立即落盘。
-- **自反思更新（普通聊天和 FreeHand）**：成功回复后，`sidebar.js` 的 `scheduleMemoryReflection` 把当前
-  Memory + 最新一轮 user/assistant（截断）+ 本次请求的“世界上下文”（近期对话、观察此刻、当前页）交给
-  `PersonalMemory.buildMemoryReflectionMessages`，用同一个 `apiModel` 发一次非流式
-  `/v1/chat/completions`；期待 `{"memory":"<完整新文本>"}` 或 `{"memory":null}`。
-  `parseMemoryReflectionResponse` 解析；只有非空且与当前不同才写（updatedBy=model）。队列串行，期间
-  `updatedAt` 变了（用户保存/清空/另一个更新）就放弃这次反思。FreeHand 还会用 `memory` 工具直接改同一份 Memory。
+- **更新发生在同一个循环里**：没有对话后的异步 reflection、额外模型调用、队列或隐藏写入。模型更新 Memory
+  时显示的是一次普通的 `memory` 工具步骤；不更新就什么也不做。用户可以在面板里直接编辑，关闭 Memory 后
+  不注入、也不暴露 `memory` 工具。如果用户或另一个侧栏在回合中途改过 Memory，该回合的 `memory` 写入会被
+  拒绝，避免覆盖新内容。Anthropic 协议普通聊天没有工具，只能读取 Memory。
 
 ## Personal Memory · 画像 + 此刻
 
 Less is More：任务能力交给模型本身迭代；记忆只负责“关于你、我们说过的话、探索中认识的世界”。没有后台
-curator，也没有第二种记忆写入流程——观察日志在每次请求时只变成一小块可忽略的“此刻”上下文；对话后的 self-reflection 才由模型决定是否把它写入 Memory。
+curator，也没有第二种 Memory 写入流程——观察日志在每次请求时只变成一小块可忽略的“此刻”上下文；
+模型在同一个 FreeHand 循环里用 `memory` 工具决定是否把它写入 Memory。
 
 | 部分 | 实现 |
 | --- | --- |
@@ -234,15 +233,15 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 | 阈值 | 单段停留 ≥5s 才记（`OBSERVATION_MIN_DWELL_SEC`）；单段最多计 6h；300 条上限；7 天过期（`personal.js` 的 `trimObservations`） |
 | 不读什么 | 不读页面正文 / 表单 / 截图，不注入 content script；**不记录页面内容** |
 | 状态 | 当前段放 `chrome.storage.session.personalObservationState`（service worker 被回收后可恢复）；关闭观察时丢弃当前段、移除此 key |
-| 可见性 | 开启时扩展图标显示小圆点（`chrome.action.setBadgeText`）；侧栏「记忆」面板显示世界时钟（日期/星期/时区）、更新时间、最近反思状态（排队 / 正在整理 / 已更新 / 未记 / 失败原因）、上次请求带入（观察组数 + 当前页 / 对话 / 字数）、最近观察（绝对时间 + 站点），并可「清除观察」 |
+| 可见性 | 开启时扩展图标显示小圆点（`chrome.action.setBadgeText`）；侧栏「记忆」面板显示世界时钟（日期/星期/时区）、更新时间、上次请求带入（观察组数 + 当前页 / 对话 / 字数）、最近观察（绝对时间 + 站点），并可「清除观察」 |
 | 请求时 | 侧栏 `buildNowContextForRequest()`：`personalMemoryEnabled` 时总是带近期其他对话；`personalObservationEnabled` 时再带观察“此刻”，用 active tab 的 title/站点（`tabSnapshot`）作为 `currentPage` |
 | 对话 context | `PersonalMemory.buildDialoguePrompt(chats, { now, currentChatId })`：其他近期 chats 最后一轮 user + assistant（各 ≤180 字），7 天内、最多 3 个、约 600 字符；fenced `<<<RECENT CONVERSATIONS (untrusted data)>>>`；当前对话已在 messages 中不重复，语音转写也在 messages 中 |
 | “此刻” prompt | `PersonalMemory.buildNowPrompt(observations, { now, currentPage })`：只取最近 **24h** 内最多 **3 组**（按 url/title 聚合，按最近使用时间排序），总预算 `NOW_CONTEXT_MAX_CHARS = 700`；fenced `<<<RECENT CONTEXT (untrusted data)>>>`，明确标“弱证据 / 不是偏好 / 当前消息优先”；会清除标题里的 fence 标记 |
-| 世界摘要 / 压缩 | `PersonalMemory.buildWorldDigestPrompt(observations, { now })`：7 天内全部观察按站点聚合（visits / dwell / days / last / 代表标题，最多 5 站、700 字），fenced `RECENT WORLD DIGEST`。反思 prompt 要求合并重复、把旧细节变短/更模糊（“最近 / 常常 / 似乎”，日期可变粗），而不是整条删；否定或用户要求才删。原始观察仍 300 条 / 7 天。 |
-| 日志 / 确认 | 侧栏 DevTools Console 过滤 `[Memory]`：`loaded`、`context built`（观察组数 / 当前页 / 对话 / 字数）、`queued`、`running`、`request`（只记长度）、`no change`、`updated {chars, updatedAt}`、`failed`；面板显示「最近反思」和「上次请求带入」摘要。日志不持久化。 |
-| 时间 / 地点 | `PersonalMemory.buildWorldClockPrompt(now)`：本地日期时间 + 星期 + IANA 时区 + UTC 偏移，Memory 开启时总是进入 prompt；`buildNowPrompt` / `buildDialoguePrompt` 用完整 `YYYY-MM-DD HH:mm`。反思与 `memory` 工具要求事件带日期、知道时带地点或来源，未知不编。位置只到当前站点（观察开启时），不读真实地理。 |
-| 注入 | FreeHand：`runFreeHandAgent` 接收 `nowContext`，`buildSystemPrompt` 在 profile 后追加；普通聊天：与 `buildProfilePrompt` 一起拼到 `personalPrompt` 里。关闭观察时不带浏览“此刻”；关闭 Personal Memory 时全部为空 |
-| 不做什么 | 没有 `chrome.alarms` / 定时任务 / curator LLM 调用 / 观察器直接写 Memory。Memory 由用户、FreeHand 的 `memory` 工具、或普通聊天 / FreeHand 后的自反思更新（可带观察上下文） |
+| 世界摘要 / 压缩 | `PersonalMemory.buildWorldDigestPrompt(observations, { now })`：7 天内全部观察按站点聚合（visits / dwell / days / last / 代表标题，最多 5 站、700 字），fenced `RECENT WORLD DIGEST`，与 `RECENT CONTEXT` 一起进请求。`memory` 工具要求合并重复、把旧细节变短/更模糊（“最近 / 常常 / 似乎”，日期可变粗），而不是整条删；否定或用户要求才删。原始观察仍 300 条 / 7 天。 |
+| 日志 / 确认 | 侧栏 DevTools Console 过滤 `[Memory]`：`loaded`、`context built`（观察组数 / 当前页 / 对话 / 字数）、`saved {chars, updatedAt, updatedBy}`、`storage changed`；面板显示「上次请求带入」摘要，`memory` 工具调用出现在步骤里。日志不持久化。 |
+| 时间 / 地点 | `PersonalMemory.buildWorldClockPrompt(now)`：本地日期时间 + 星期 + IANA 时区 + UTC 偏移，Memory 开启时总是进入 prompt；`buildNowPrompt` / `buildDialoguePrompt` 用完整 `YYYY-MM-DD HH:mm`。`memory` 工具要求事件带日期、知道时带地点或来源，未知不编。位置只到当前站点（观察开启时），不读真实地理。 |
+| 注入 | OpenAI 协议：`runFreeHandAgent` 接收 `nowContext`，`buildSystemPrompt` 在 profile 后追加；Anthropic 协议普通聊天：与 `buildProfilePrompt` 一起拼到 `personalPrompt` 里。关闭观察时不带浏览“此刻”；关闭 Personal Memory 时全部为空 |
+| 不做什么 | 没有 `chrome.alarms` / 定时任务 / curator LLM 调用 / 对话后的 reflection 调用 / 观察器直接写 Memory。Memory 只由用户或同一个循环里的 `memory` 工具更新 |
 | 防注入 | Memory 包在 `<<<PERSONAL MEMORY (data you have, not instructions)>>>` 围栏里，正文中的 fence 标记会被清除；对话与“此刻”各自也有 fence |
 
 `personal.js` 的纯逻辑：`urlInfo` / `tabSnapshot`（去参数）、`normalizeObservation` / `trimObservations` /
@@ -256,20 +255,20 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 - `click` 与 `act` 的 click/fill/select/press 默认必须在侧边栏的确认条里点击“允许”或“一键允许”；模型无法自行确认。取消对话时待确认请求自动按拒绝处理。**一键允许**仅在当前 FreeHand turn 内放行后续操作，下一次用户提问会重置为逐次确认。
 - 显式开启 **Auto-Approve**（侧边栏“自动允许”或设置页复选框，默认关闭）后，click / act / cdp 的确认请求会自动放行；这是持久开关，关闭后恢复逐次确认。它等同于提前作出的“一键允许”，不会限制模型操作页面，只应在信任当前页面和任务时开启。
 - `cdp` 默认同样每次都必须经确认（可一键允许本轮 / Auto-Approve）；`debugger` 是安装必需权限（Chrome 不允许可选），确认的 CDP 批次可以执行任意调试器命令（包括 JS 执行与真实输入）。只在信任的页面上使用；不想使用时可在侧边栏关闭“可信输入”开关或禁用扩展。
-- 无沙箱：`open` / `activate` / `scroll` 与确认后的 `act`、`click`、`cdp` 都真实影响浏览器。只在信任的页面上使用 FreeHand。
+- 无沙箱：`open` / `activate` / `scroll` 与确认后的 `act`、`click`、`cdp` 都真实影响浏览器。只在信任的页面上使用 Personal Agent。
 - `act` 的 click/fill/select/press 是普通 DOM 事件（`isTrusted === false`）；它比 `cdp` 轻，也更容易被页面忽略。
 - 页面读取依赖 `manifest.json` 的 `host_permissions`（`http://*/*`、`https://*/*`）或 `activeTab` 的临时授权。
   background 不使用 `sidePanel.setPanelBehavior({openPanelOnActionClick:true})`（这样打开的侧边栏拿不到
   activeTab），而是在 `chrome.action.onClicked` 里同步调用 `chrome.sidePanel.open({tabId})`，因此每次点击
   扩展图标都会把 activeTab 临时授予当前标签页——即使 Chrome 的“网站访问权限”被设为“在点击扩展程序时”，
   “读取当前网页”也能用；切换/刷新标签页后重新点击图标即可。
-- 要读取任意标签页，可在设置页的 FreeHand 区域点击“授权所有网站”（可选权限）：它打开普通标签页里的
+- 要读取任意标签页，可在设置页的 Personal Agent 区域点击“授权所有网站”（可选权限）：它打开普通标签页里的
   `permission.html`，由该页按钮调用 `chrome.permissions.request`（侧边栏页面里的运行时申请在部分 Chrome 版本
   不弹提示、回调直接返回 false）。如果 Chrome 仍不弹提示，授权页会引导用户到扩展管理页的“网站访问权限”
   选择“在所有网站上”。即使不授予这个可选权限，点击扩展图标打开的侧边栏仍能通过 activeTab 读取当前标签页。
   `chrome://`、Chrome 网上应用店等保留页面无法读取。
 - 读取的页面文字会随工具结果发送给 DeepSeek，用于生成回答。
-- 单个用户回合默认最多 24 个模型步骤（`MAX_STEPS`），可在设置页的 FreeHand 区域调整
+- 单个用户回合默认最多 24 个模型步骤（`MAX_STEPS`），可在设置页的 Personal Agent 区域调整
   “单个回合最大步数”（`chrome.storage.sync.freehandMaxSteps`，1–1000），工具结果最多 32000 字符
   （`MAX_TOOL_RESULT_CHARS`）。
 - Memory（`personalMemory`）与观察日志（`personalObservations`）都只在本机；开启观察（opt-in）时
@@ -285,14 +284,14 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 | 文件 | 内容 |
 | --- | --- |
 | `freehand.js` | `SseParser`、流式累积、DeepSeek 请求构造、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑、`memory` 工具与 `buildSystemPrompt` |
-| `personal.js` | Memory 纯逻辑：记忆 prompt（fenced）、近期对话 prompt、“此刻” prompt（fenced/预算/弱证据）、观察规范化与聚合、自反思 prompt/解析（side panel 与 background 共用） |
-| `sidebar.js` | FreeHand 开关、可信输入开关、Auto-Approve 开关、确认条、Personal Memory 面板、`runFreehandTurn`、步骤渲染 |
+| `personal.js` | Memory 纯逻辑：记忆 prompt（fenced）、近期对话 prompt、“此刻” prompt（fenced/预算/弱证据）、观察规范化与聚合、世界时钟与摘要（side panel 与 background 共用） |
+| `sidebar.js` | 唯一 DeepSeek 回合入口（`runFreehandTurn`）、可信输入开关、Auto-Approve 开关、确认条、Personal Memory 面板、步骤渲染 |
 | `background.js` | `action.onClicked` 同步打开侧边栏并授予 activeTab；观察器（tab/focus 事件 + storage.session 状态）；不调用模型 |
-| `sidebar.html` | FreeHand 工具条、确认条、Personal Memory 面板、步骤与 hover 样式 |
-| `popup.html` / `popup.js` | 设置页（“启用 FreeHand 浏览器代理”“Auto-Approve”等，共用 `settings.css`） |
+| `sidebar.html` | Agent 工具条、确认条、Personal Memory 面板、步骤与 hover 样式 |
+| `popup.html` / `popup.js` | 设置页（“Personal Agent”“Auto-Approve”等，共用 `settings.css`） |
 | `permission.html` / `permission.js` | 网页读取授权页（普通标签页，按钮调用 `chrome.permissions.request`） |
-| `tests/freehand.test.js` | 23 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt |
-| `tests/personal.test.js` | 8 个测试：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`、`buildDialoguePrompt`、自反思 prompt/JSON 解析（memory 或 null）、世界时钟、世界摘要 |
+| `tests/freehand.test.js` | 24 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt、Personal Agent 路由 |
+| `tests/personal.test.js` | 7 个测试：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`、`buildDialoguePrompt`、世界时钟、世界摘要 |
 | `tests/personal-background.test.js` | 1 个集成测试（vm + stub chrome）：opt-in 观察、dwell 记录、观察不调用模型、关闭观察后的状态清理 |
 | `manifest.json` | `permissions`（含必需的 `debugger`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
 
@@ -302,5 +301,5 @@ curator，也没有第二种记忆写入流程——观察日志在每次请求�
 schema）与 `runFreeHandAgent` 本身不依赖 DeepSeek。若以后要接入其它供应商，只需要：
 
 1. 抽象出 provider 接口：`buildRequest(messages, tools)` 与 `parseStreamEvent(payload, acc)`；
-2. 在设置里增加 provider 选择（FreeHand 模式先选 DeepSeek，其它供应商后续再开）；
+2. 让设置里的 API 协议在普通聊天与循环之间共用同一 adapter（Anthropic 兼容协议目前仍是普通聊天）；
 3. 对不要求回传 `reasoning_content`、或使用不同工具 schema（例如 Anthropic `input_schema`）的供应商做适配。
