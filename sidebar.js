@@ -134,6 +134,12 @@ let voiceVadEpoch = 0;
 let voiceVadSpeaking = false;
 let voiceVadHeldSend = false;
 let voiceVadScripts = null;
+let voicePrintProfile = null;
+let voicePrintExtractor = null;
+let voicePrintExtractorLoad = null;
+let voiceTranscriptGateId = 0;
+let voiceTranscriptGatePending = 0;
+const VOICE_PRINT_MATCH_THRESHOLD = 0.60;
 
 const VOICE_CONVERSATION_PROMPT = [
   'VOICE CONVERSATION — the user is talking to you by voice.',
@@ -741,7 +747,8 @@ function startVoiceVad() {
       resumeStream: async () => stream,
       onSpeechStart: () => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechStart(); },
       onSpeechRealStart: () => { if (epoch === voiceVadEpoch) handleVoiceVadRealSpeechStart(); },
-      onSpeechEnd: () => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechEnd(); }
+      onSpeechEnd: (audio) => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechEnd(audio); },
+      onVADMisfire: () => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechEnd(null); }
     });
     if (epoch !== voiceVadEpoch || !voiceConversationActive || voiceConversationAudio !== stream) {
       try { await vad.destroy(); } catch (error) { /* ignore */ }
@@ -793,6 +800,9 @@ function handleVoiceVadSpeechStart() {
 }
 
 function handleVoiceVadRealSpeechStart() {
+  // Once a voiceprint is enrolled, automatic barge-in stays off until it can
+  // pass through the same speaker check; manual interrupt remains available.
+  if (voicePrintProfile) return;
   if (!voiceConversationActive || voiceConversationPhase !== 'speaking' ||
       !voiceSpeechStream || !voiceSpeechStream.speaking) return;
   if (!voiceTurnTrace || !voiceTurnTrace.firstAudioAt ||
@@ -801,13 +811,42 @@ function handleVoiceVadRealSpeechStart() {
   interruptVoiceConversationSpeech();
 }
 
-function handleVoiceVadSpeechEnd() {
+function handleVoiceVadSpeechEnd(audio) {
   if (!voiceConversationActive) return;
   voiceVadSpeaking = false;
   voiceDebug('vad.speech.end', voiceDebugState());
-  if (!voiceVadHeldSend) return;
-  voiceVadHeldSend = false;
-  if (voiceConversationPhase === 'listening') scheduleVoiceConversationAutoSend();
+  if (voiceConversationPhase === 'listening') {
+    if (!voiceVadHeldSend) return;
+    voiceVadHeldSend = false;
+    scheduleVoiceConversationAutoSend();
+    return;
+  }
+  if (voiceConversationPhase === 'speaking' && voicePrintProfile && audio) {
+    void handleVoiceVadBargeIn(audio);
+  }
+}
+
+async function handleVoiceVadBargeIn(audio) {
+  let verdict;
+  try {
+    verdict = await verifyVoicePrintSamples(audio, 16000);
+  } catch (error) {
+    voiceDebug('speaker.error', { message: error && error.message ? error.message : String(error) });
+    return;
+  }
+  if (!voiceConversationActive || voiceConversationPhase !== 'speaking') return;
+  if (!verdict.ok) {
+    voiceDebug('speaker.reject', Object.assign(voiceDebugState(), {
+      score: verdict.score == null ? null : Number(verdict.score.toFixed(3)),
+      reason: verdict.reason || 'similarity'
+    }));
+    return;
+  }
+  voiceDebug('speaker.pass', Object.assign(voiceDebugState(), {
+    score: verdict.score == null ? null : Number(verdict.score.toFixed(3))
+  }));
+  voiceDebug('vad.bargein', voiceDebugState());
+  interruptVoiceConversationSpeech();
 }
 
 function pumpVoiceSpeechStream(stream) {
@@ -999,7 +1038,7 @@ function cancelVoiceTurnRecording() {
 
 function startVoiceTurnRecording() {
   cancelVoiceTurnRecording();
-  if (!voiceAsrEnabled || !voiceConversationActive || !voiceConversationAudio) return;
+  if ((!voiceAsrEnabled && !voicePrintProfile) || !voiceConversationActive || !voiceConversationAudio) return;
   const Recorder = window.MediaRecorder;
   if (typeof Recorder !== 'function') return;
   let mimeType = '';
@@ -1124,6 +1163,110 @@ async function voiceRecordingToWavBlob(blob) {
   } finally {
     try { if (context && typeof context.close === 'function') context.close(); } catch (error) { /* ignore */ }
   }
+}
+
+function getVoicePrintExtractor() {
+  if (voicePrintExtractor) return Promise.resolve(voicePrintExtractor);
+  if (!voicePrintExtractorLoad) {
+    voicePrintExtractorLoad = (async () => {
+      const mod = await import(chrome.runtime.getURL('local-voice/sherpaw/index.js'));
+      const module = await mod.initSpeakerIdentificationModule();
+      const data = new Uint8Array(await (await fetch(chrome.runtime.getURL('local-voice/sherpaw/model/campplus.data'))).arrayBuffer());
+      module.FS_createDataFile('/', 'speaker.onnx', data, true, true, true);
+      voicePrintExtractor = mod.createExtractor(module, { model: 'speaker.onnx', minDurationSeconds: 0.5 });
+      return voicePrintExtractor;
+    })().catch((error) => {
+      voicePrintExtractorLoad = null;
+      throw error;
+    });
+  }
+  return voicePrintExtractorLoad;
+}
+
+async function voiceRecordingToFloat32(recorded) {
+  const wav = await voiceRecordingToWavBlob(recorded);
+  if (!wav) return null;
+  const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (typeof OfflineContext !== 'function') return null;
+  try {
+    const context = new OfflineContext(1, 1, 16000);
+    const buffer = await context.decodeAudioData(await wav.arrayBuffer());
+    if (!buffer || !buffer.length) return null;
+    const samples = new Float32Array(buffer.length);
+    const channels = Math.max(1, Math.min(2, buffer.numberOfChannels || 1));
+    for (let channel = 0; channel < channels; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let i = 0; i < data.length; i++) samples[i] += data[i] / channels;
+    }
+    for (let i = 0; i < samples.length; i++) {
+      if (!Number.isFinite(samples[i])) samples[i] = 0;
+      else if (samples[i] > 1) samples[i] = 1;
+      else if (samples[i] < -1) samples[i] = -1;
+    }
+    return { samples, sampleRate: buffer.sampleRate };
+  } catch (error) {
+    return null;
+  }
+}
+
+function voicePrintCosine(a, b) {
+  if (!a || !b || a.length !== b.length) return -1;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (!na || !nb) return -1;
+  return dot / Math.sqrt(na * nb);
+}
+
+function voicePrintRejectMessage(verdict) {
+  if (verdict && verdict.reason === 'audio-too-short') {
+    return '有效声音太短，未通过声纹校验，已忽略本次输入。';
+  }
+  if (verdict && verdict.reason === 'no-recording') {
+    return '没有取得这段声音的录音，未通过声纹校验，已忽略本次输入。';
+  }
+  const score = verdict && typeof verdict.score === 'number'
+    ? '（相似度 ' + verdict.score.toFixed(2) + '，门槛 ' + VOICE_PRINT_MATCH_THRESHOLD.toFixed(2) + '）'
+    : '';
+  return '未识别为本人声音' + score + '，已忽略本次输入。';
+}
+
+async function verifyVoicePrintRecording(recordingPromise) {
+  const profile = voicePrintProfile;
+  if (!profile) return { ok: true, score: null };
+  const recorded = await recordingPromise;
+  if (!recorded) return { ok: false, score: null, reason: 'no-recording' };
+  const audio = await voiceRecordingToFloat32(recorded);
+  if (!audio || audio.samples.length < 0.5 * audio.sampleRate) {
+    return { ok: false, score: null, reason: 'audio-too-short' };
+  }
+  const extractor = await getVoicePrintExtractor();
+  const embedding = extractor.extract(audio.samples, audio.sampleRate);
+  if (!Array.isArray(profile.embedding) || profile.embedding.length !== embedding.length) {
+    return { ok: false, score: null, reason: 'profile-model-mismatch' };
+  }
+  const score = voicePrintCosine(embedding, profile.embedding);
+  return { ok: score >= VOICE_PRINT_MATCH_THRESHOLD, score: score, reason: 'similarity' };
+}
+
+async function verifyVoicePrintSamples(samples, sampleRate) {
+  const profile = voicePrintProfile;
+  if (!profile) return { ok: true, score: null };
+  if (!samples || samples.length < 0.5 * sampleRate) {
+    return { ok: false, score: null, reason: 'audio-too-short' };
+  }
+  const extractor = await getVoicePrintExtractor();
+  const embedding = extractor.extract(samples, sampleRate);
+  if (!Array.isArray(profile.embedding) || profile.embedding.length !== embedding.length) {
+    return { ok: false, score: null, reason: 'profile-model-mismatch' };
+  }
+  const score = voicePrintCosine(embedding, profile.embedding);
+  return { ok: score >= VOICE_PRINT_MATCH_THRESHOLD, score: score, reason: 'similarity' };
 }
 
 function readDeepSeekApiKey() {
@@ -1253,6 +1396,8 @@ function stopVoiceConversation() {
   voiceConversationActive = false;
   voiceConversationPhase = '';
   voiceConversationTurnId++;
+  voiceTranscriptGateId++;
+  voiceTranscriptGatePending = 0;
   clearVoiceAutoSendTimer('stop-conversation');
   cancelVoiceAsrDraft();
   cancelVoiceTurnRecording();
@@ -1313,6 +1458,8 @@ function startVoiceConversationListening() {
     voiceSpeechStream.resumeTimer = null;
   }
   voiceSpeechStream = null;
+  voiceTranscriptGateId++;
+  voiceTranscriptGatePending = 0;
   setVoiceConversationPhase('listening');
   startVoiceInput();
 }
@@ -1366,6 +1513,39 @@ async function submitVoiceConversationTurn() {
   if (voiceController && voiceController.isActive()) {
     voiceSuppressIdleNotice = true;
     voiceController.abort();
+  }
+
+  if (voicePrintProfile) {
+    let verdict;
+    try {
+      setVoiceStatus('语音对话中 · 正在核对声纹…', 'active');
+      verdict = await verifyVoicePrintRecording(recordingPromise);
+    } catch (error) {
+      console.warn('WebCopilot: 声纹验证失败:', error);
+      voiceDebug('speaker.error', { message: error && error.message ? error.message : String(error) });
+      verdict = { ok: false, score: null, reason: 'error' };
+    }
+    if (turnId !== voiceConversationTurnId || !voiceConversationActive) {
+      voiceDebug('submit.cancelled', Object.assign(voiceDebugState(), { reason: 'after-speaker', turnId: turnId }));
+      return;
+    }
+    if (!verdict.ok) {
+      voiceDebug('speaker.reject', Object.assign(voiceDebugState(), {
+        turnId: turnId,
+        score: verdict.score == null ? null : Number(verdict.score.toFixed(3)),
+        reason: verdict.reason || 'similarity'
+      }));
+      cancelVoiceAsrDraft();
+      userInput.value = '';
+      voiceTranscriptText = '';
+      stopVoiceConversation();
+      setVoiceStatus(voicePrintRejectMessage(verdict), 'error', { autoHideMs: 6000 });
+      return;
+    }
+    voiceDebug('speaker.pass', Object.assign(voiceDebugState(), {
+      turnId: turnId,
+      score: verdict.score == null ? null : Number(verdict.score.toFixed(3))
+    }));
   }
 
   if (draft) {
@@ -1480,6 +1660,7 @@ function handleVoiceStateChange(state, previousState) {
       return;
     }
     if (state === 'idle') {
+      if (voiceTranscriptGatePending) return;
       voiceAnchor = null;
       if (voiceConversationPhase === 'listening') {
         if (userInput.value.trim()) {
@@ -1578,6 +1759,8 @@ function applyVoiceTranscriptText(text) {
 
 function handleVoiceSpeechStart() {
   if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  voiceTranscriptGateId++;
+  voiceTranscriptGatePending = 0;
   const hadTimer = Boolean(voiceAutoSendTimer);
   voiceVadHeldSend = false;
   if (hadTimer) {
@@ -1587,6 +1770,44 @@ function handleVoiceSpeechStart() {
   if (voiceAsrDraft) cancelVoiceAsrDraft();
   voiceTurnTrace = newVoiceTurnTrace();
   voiceDebug('speech.start', Object.assign(voiceDebugState(), { clearedTimer: hadTimer }));
+}
+
+async function finishVoicePrintGatedTranscript(text, gateId) {
+  let verdict;
+  try {
+    verdict = await verifyVoicePrintRecording(snapshotVoiceTurnRecording());
+  } catch (error) {
+    console.warn('WebCopilot: 声纹验证失败:', error);
+    voiceDebug('speaker.error', { message: error && error.message ? error.message : String(error) });
+    verdict = { ok: false, score: null, reason: 'error' };
+  }
+  if (gateId !== voiceTranscriptGateId || !voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  voiceTranscriptGatePending = 0;
+  if (!verdict.ok) {
+    voiceDebug('speaker.reject', Object.assign(voiceDebugState(), {
+      score: verdict.score == null ? null : Number(verdict.score.toFixed(3)),
+      reason: verdict.reason || 'similarity'
+    }));
+    cancelVoiceAsrDraft();
+    userInput.value = '';
+    voiceTranscriptText = '';
+    stopVoiceConversation();
+    setVoiceStatus(voicePrintRejectMessage(verdict), 'error', { autoHideMs: 6000 });
+    return;
+  }
+  voiceDebug('speaker.pass', Object.assign(voiceDebugState(), {
+    score: verdict.score == null ? null : Number(verdict.score.toFixed(3))
+  }));
+  voiceVadHeldSend = false;
+  voiceTranscriptText = text;
+  applyVoiceTranscriptText(text);
+  voiceDebug('result', Object.assign(voiceDebugState(), {
+    textChars: text.length, finalChars: text.length, interimChars: 0
+  }));
+  if (!voiceTurnTrace || voiceTurnTrace.finished) voiceTurnTrace = newVoiceTurnTrace();
+  if (!voiceTurnTrace.finalAt) voiceTurnTrace.finalAt = performance.now();
+  startVoiceAsrDraft(userInput.value.trim());
+  scheduleVoiceConversationAutoSend();
 }
 
 function handleVoiceTranscript(transcript) {
@@ -1614,6 +1835,31 @@ function handleVoiceTranscript(transcript) {
     voiceDebug('result.skip', Object.assign(voiceDebugState(), {
       reason: 'asr-applied', textChars: text.length, finalChars: finalChars, interimChars: interimChars
     }));
+    return;
+  }
+  if (voicePrintProfile && voiceConversationActive && voiceConversationPhase === 'listening') {
+    voiceVadHeldSend = false;
+    clearVoiceAutoSendTimer('speaker-check');
+    if (interimChars > 0) {
+      voiceTranscriptGateId++;
+      voiceTranscriptGatePending = 0;
+      cancelVoiceAsrDraft();
+      voiceTurnTrace = newVoiceTurnTrace();
+      setVoiceConversationPhase('listening');
+      voiceDebug('result.interim', Object.assign(voiceDebugState(), {
+        clearedTimer: false, speakerHidden: true
+      }));
+      return;
+    }
+    const gateId = ++voiceTranscriptGateId;
+    voiceTranscriptGatePending = gateId;
+    cancelVoiceAsrDraft();
+    voiceTurnTrace = newVoiceTurnTrace();
+    setVoiceStatus('语音对话中 · 正在核对声纹…', 'active');
+    voiceDebug('result.final', Object.assign(voiceDebugState(), {
+      asrEnabled: voiceAsrEnabled, speakerCheck: true
+    }));
+    void finishVoicePrintGatedTranscript(text, gateId);
     return;
   }
   voiceVadHeldSend = false;
@@ -3307,6 +3553,9 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (!isExtensionContextValid()) return;
   
   if (namespace === 'local') {
+    if (changes.voicePrintProfile) {
+      voicePrintProfile = changes.voicePrintProfile.newValue || null;
+    }
     // 处理待翻译文本（面板已打开时，右键菜单/快捷键触发）
     const pending = changes.pendingTranslate?.newValue;
     if (pending && pending.text && (window.tabId === undefined || pending.tabId == null || pending.tabId === window.tabId)) {
@@ -3550,3 +3799,6 @@ chrome.storage.sync.get(['freehandCdpEnabled', 'freehandAutoApprove', 'freehandM
   applyVoiceSettings();
 });
 loadChats();
+chrome.storage.local.get(['voicePrintProfile'], (result) => {
+  voicePrintProfile = result && result.voicePrintProfile ? result.voicePrintProfile : null;
+});

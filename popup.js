@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const voiceInputLanguageSelect = document.getElementById('voiceInputLanguage');
   const voiceTtsVoiceSelect = document.getElementById('voiceTtsVoice');
   const openVoicePermissionButton = document.getElementById('openVoicePermission');
+  const openVoicePrintButton = document.getElementById('openVoicePrint');
   const toggleApiKeyButton = document.getElementById('toggleApiKeyButton');
   const pagePermissionText = document.getElementById('pagePermissionText');
   const grantPagePermissionButton = document.getElementById('grantPagePermission');
@@ -142,6 +143,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (openVoicePermissionButton) {
     openVoicePermissionButton.addEventListener('click', () => {
       chrome.tabs.create({ url: chrome.runtime.getURL('voice-permission.html') });
+    });
+  }
+  if (openVoicePrintButton) {
+    openVoicePrintButton.addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL('voiceprint.html') });
     });
   }
 

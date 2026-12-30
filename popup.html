@@ -197,6 +197,13 @@
           </div>
           <button type="button" id="openVoicePermission" class="btn ghost">打开授权页</button>
         </div>
+        <div class="permission-row">
+          <div class="permission-copy">
+            <span class="toggle-title">声纹锁（只回应我）</span>
+            <span class="toggle-desc">在本机登记 4 秒声纹后，别人的声音不会触发自动发送或自动打断朗读；声纹只存本机，可随时删除。</span>
+          </div>
+          <button type="button" id="openVoicePrint" class="btn ghost">声纹登记页</button>
+        </div>
         <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）；选择 DeepSeek 朗读声音时，回复文本会发送给 DeepSeek TTS（按字符计费）；选择本地 Kokoro 时模型和推理都在本机，回复文本不会发给 TTS 服务。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
       </section>
     </main>

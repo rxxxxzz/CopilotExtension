@@ -87,7 +87,7 @@ FreeHand 循环里运行，共用同一个侧边栏、对话存储、Memory 和�
 
 - 全部是**普通经典脚本**，没有 bundler / npm / 第三方运行时依赖；`sidebar.html` 以顺序 `<script>` 加载
   `markdown.js → personal.js → freehand.js → voice.js → sidebar.js`，共享全局词法环境。
-- `voice.js` 不依赖 DOM / `chrome.*`；`sidebar.js` 负责把转写结果插到 textarea 光标/选区处，并在手动编辑、发送、切换对话时中止识别。语音对话是 `sidebar.js` 里一层很薄的状态机（listening → thinking → speaking → listening），复用 `sendMessage()`、`SpeechRecognition`、`getUserMedia`（AEC / 降噪音轨）、`speechSynthesis` 与 AudioContext，不改 FreeHand / 模型循环；`voice.js` 提供句子切分、朗读文本清理、动态停顿和 WAV 编码等纯函数。TTS 按句流式：首句立即读，播放期间后续句子排队并在当前句结束后合并为下一段；浏览器 voice 按语言选，`voiceTtsVoice` 选 stella / tide 时改走 DeepSeek `/v1/tools/tts`（24 kHz PCM 流式分块播放，失败回退浏览器）；选 `kokoro:*` 时用本地 Kokoro 的 4 个中文音色（WASM；模型在 `/models/`、运行时在 `local-voice/`，均不入库；失败回退浏览器）。manifest 的 COOP/COEP 让扩展页面跨源隔离，从而启用多线程 WASM；语音对话开始即预加载模型，当前句生成后会在后台预生成下一句（60 字以内），句间静音约几十毫秒。**朗读期间不启动 SpeechRecognition**，读完才重新聆听（避免把 TTS 声音录成用户输入）。语音对话同时用本地 Silero VAD v6（WebAudio + ONNX，资源在忽略目录）做第一层门：`speechstart`/VAD 重新开口时撤销发送计时，VAD 说话时按住发送计时；TTS 播放满 600ms 后检测到约 350ms 的用户语音会中止当前回答并回到聆听（初版不区分附和）。对话聆听时用 `MediaRecorder` 持续录本轮音轨；浏览器 final 时就 `requestData()` 快照并提前 `POST /v1/tools/asr`（同一个 DeepSeek API Key）复核，复核完成前不启动动态停顿；返回后立即把文本写回输入框，并从这次文本变化重新开始动态停顿，成功替换浏览器转写、失败 / 无 Key / 超时回退。朗读时点麦或按空格打断；每轮在内存记录 `finalToFirstAudioMs` 等首音延迟指标；另有 300 条内存 `voiceDebugLog`（结果状态、`asr.applied`、schedule skip 原因、timer / submit 事件，不含转写正文），`getVoiceDebugLog()` 导出。
+- `voice.js` 不依赖 DOM / `chrome.*`；`sidebar.js` 负责把转写结果插到 textarea 光标/选区处，并在手动编辑、发送、切换对话时中止识别。语音对话是 `sidebar.js` 里一层很薄的状态机（listening → thinking → speaking → listening），复用 `sendMessage()`、`SpeechRecognition`、`getUserMedia`（AEC / 降噪音轨）、`speechSynthesis` 与 AudioContext，不改 FreeHand / 模型循环；`voice.js` 提供句子切分、朗读文本清理、动态停顿和 WAV 编码等纯函数。TTS 按句流式：首句立即读，播放期间后续句子排队并在当前句结束后合并为下一段；浏览器 voice 按语言选，`voiceTtsVoice` 选 stella / tide 时改走 DeepSeek `/v1/tools/tts`（24 kHz PCM 流式分块播放，失败回退浏览器）；选 `kokoro:*` 时用本地 Kokoro 的 4 个中文音色（WASM；模型在 `/models/`、运行时在 `local-voice/`，均不入库；失败回退浏览器）。manifest 的 COOP/COEP 让扩展页面跨源隔离，从而启用多线程 WASM；语音对话开始即预加载模型，当前句生成后会在后台预生成下一句（60 字以内），句间静音约几十毫秒。**朗读期间不启动 SpeechRecognition**，读完才重新聆听（避免把 TTS 声音录成用户输入）。语音对话同时用本地 Silero VAD v6（WebAudio + ONNX，资源在忽略目录）做第一层门：`speechstart`/VAD 重新开口时撤销发送计时，VAD 说话时按住发送计时；未登记声纹时，TTS 播放满 600ms 后检测到约 350ms 的用户语音会中止当前回答并回到聆听（不区分附和）；登记声纹后（本地 CAM++ Embedding 192 维，`chrome.storage.local.voicePrintProfile`，资源在 `local-voice/sherpaw` 忽略目录）改为等 VAD 语音段结束并通过本人声纹核对才 barge-in，声纹不符不打断。声纹锁开启时 interim 不写入输入框；final 先核对同一句话的声纹，不符时结束本轮、不调用模型，匹配后才显示并开始发送计时。声纹只用于减少误触，不是安全凭据。对话聆听时用 `MediaRecorder` 持续录本轮音轨；浏览器 final 时就 `requestData()` 快照并提前 `POST /v1/tools/asr`（同一个 DeepSeek API Key）复核，复核完成前不启动动态停顿；返回后立即把文本写回输入框，并从这次文本变化重新开始动态停顿，成功替换浏览器转写、失败 / 无 Key / 超时回退。朗读时点麦或按空格打断；每轮在内存记录 `finalToFirstAudioMs` 等首音延迟指标；另有 300 条内存 `voiceDebugLog`（结果状态、`asr.applied`、schedule skip 原因、timer / submit 事件，不含转写正文），`getVoiceDebugLog()` 导出。
 - `background.js` 以 `importScripts('personal.js')` 复用同一份 Personal Memory 纯逻辑。
 - MV3 CSP：`script-src 'self'`；页面脚本通过 `chrome.scripting.executeScript({func})` 注入，`func` 必须是**自包含函数**
   （不能引用闭包变量）。
@@ -322,6 +322,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | `cancelledChat` | 取消信号的跨 context 传递 |
 | `personalMemory` | 单份画像 `{ version: 1, profile, updatedAt, updatedBy }`；`profile` ≤ 2400 字符 |
 | `personalObservations` | 观察日志 `[{ ts, url, origin, title, dwellSec }]`（≤300 条、7 天过期、去 query/hash） |
+| `voicePrintProfile` | 本机声纹 `{ version: 1, model, dimension: 192, embedding: number[], createdAt }`；原始录音不保存、不上传 |
 
 消息对象：
 
@@ -357,6 +358,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | `sidebar.js` | 会话管理、唯一回合入口（两种协议都进 FreeHand 循环）、Agent UI（可信输入开关 + 本轮一键允许 + Auto-Approve 持久开关）、Personal Memory 面板、语音输入与语音对话集成（AEC 会话音轨 / 动态停顿 / 流式回复逐句 TTS + 句子合批 / 语言匹配 voice / DeepSeek TTS PCM 流 / 本地 Kokoro WASM 音色 / 朗读期间关闭识别 / 自动续听 / 点麦或空格打断并中止生成 / 语音回答 prompt / MediaRecorder 录音快照 → WAV → 提前 DeepSeek ASR 复核 → 文本写回后重新计时 + 回退 / 首音延迟指标 / voiceDebugLog 诊断）、步骤渲染、僵尸 running 状态对账（storage.session 心跳） |
 | `voice.js` | 429 | 语音输入纯逻辑与控制：Web Speech API 探测、语言选择、转写片段拼接、idle/starting/listening/stopping 状态机、onSpeechStart 回调、错误映射、Markdown→朗读文本清理、句子切分、动态停顿时长、PCM16 WAV 编码、audioTrack 透传、陈旧事件隔离 |
 | `voice-permission.html` / `voice-permission.js` | 86 / 103 | 麦克风权限引导页：状态检查、`getUserMedia({audio})` 授权、音轨立即释放、关闭页面 |
+| `voiceprint.html` / `voiceprint.js` | 声纹登记页：4 秒本机录音 → CAM++ 声纹向量存入 `chrome.storage.local`；不保存录音 |
 | `freehand.js` | 2559 | FreeHand 核心：SSE 解析、OpenAI / Anthropic 两种协议的请求/流适配、agent 循环、context 工具、`memory` 画像更新工具、`buildSystemPrompt`（含 Memory / nowContext / voicePrompt）、snapshot/act、页面脚本、browser 工具、CDP 桥（单条 sendCommand 30s 超时兜底） |
 | `personal.js` | 449 | Memory 纯逻辑：记忆 prompt（fenced）、URL 去参、观察规范化/聚合、`buildNowPrompt`、`buildDialoguePrompt`（近期其他对话） |
 | `markdown.js` | 353 | 自研 Markdown→HTML，XSS 转义优先 |
