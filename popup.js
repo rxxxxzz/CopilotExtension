@@ -112,7 +112,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function normalizeVoiceTtsVoice(value) {
-    return value === 'stella' || value === 'tide' ? value : 'browser';
+    return value === 'stella' || value === 'tide' ||
+      /^kokoro:(zf_001|zf_073|zm_009|zm_010)$/.test(String(value || ''))
+      ? value : 'browser';
   }
 
   function syncVoiceSettingsUi() {

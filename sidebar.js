@@ -112,12 +112,28 @@ function voiceDebugState() {
     anchor: Boolean(voiceAnchor),
     recording: Boolean(voiceTurnRecording),
     state: voiceController ? voiceController.getState() : 'none',
-    draft: voiceAsrDraft ? Boolean(voiceAsrDraft.settled) : false
+    draft: voiceAsrDraft ? Boolean(voiceAsrDraft.settled) : false,
+    vad: Boolean(voiceVad),
+    vadSpeaking: voiceVadSpeaking
   };
 }
 window.getVoiceDebugLog = () => voiceDebugLog.slice();
 window.dumpVoiceDebugLog = () => JSON.stringify(voiceDebugLog);
 let voiceDeepSeekSpeech = null;
+let voiceKokoroTts = null;
+let voiceKokoroLoad = null;
+let voiceKokoroSpeech = null;
+const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.1-zh-ONNX';
+// Shorter Kokoro utterances start speaking sooner and keep prefetch synthesis
+// ahead of playback; 160-char merges can take longer to synthesize than the
+// previous sentence takes to play.
+const KOKORO_UTTERANCE_MAX_CHARS = 60;
+let voiceVad = null;
+let voiceVadInit = null;
+let voiceVadEpoch = 0;
+let voiceVadSpeaking = false;
+let voiceVadHeldSend = false;
+let voiceVadScripts = null;
 
 const VOICE_CONVERSATION_PROMPT = [
   'VOICE CONVERSATION — the user is talking to you by voice.',
@@ -278,7 +294,9 @@ function finishVoiceTurnTrace() {
   if (!trace || trace.finished) return;
   trace.finished = true;
   const elapsed = (from, to) => (from && to ? Math.max(0, Math.round(to - from)) : null);
-  const provider = trace.ttsProvider || (voiceTtsVoice === 'browser' ? 'browser' : 'deepseek-' + voiceTtsVoice);
+  const provider = trace.ttsProvider || (voiceTtsVoice === 'browser' ? 'browser'
+    : voiceTtsVoice.startsWith('kokoro:') ? 'kokoro-' + voiceTtsVoice.slice(7)
+      : 'deepseek-' + voiceTtsVoice);
   const summary = {
     at: new Date().toISOString(),
     tts: provider,
@@ -315,6 +333,7 @@ function stopVoiceSpeech() {
   voiceSpeechToken++;
   voiceSpeechStream = null;
   stopDeepSeekSpeech();
+  stopVoiceKokoroSpeech();
   try {
     if (window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
       window.speechSynthesis.cancel();
@@ -335,7 +354,9 @@ function beginVoiceSpeechStream(turnId) {
     consumed: '',
     queue: [],
     speaking: false,
-    responseDone: false
+    responseDone: false,
+    kokoroPrefetch: null,
+    kokoroGenerating: false
   };
   return voiceSpeechStream;
 }
@@ -349,7 +370,7 @@ function failVoiceSpeechStream(stream, message) {
 
 function maybeFinishVoiceSpeechStream(stream) {
   if (!isVoiceSpeechStreamCurrent(stream) || !stream.responseDone) return;
-  if (stream.speaking || stream.queue.length) return;
+  if (stream.speaking || stream.queue.length || stream.kokoroPrefetch) return;
   finishVoiceTurnTrace();
   startVoiceConversationListening();
 }
@@ -370,15 +391,35 @@ function selectVoiceForLanguage(synth, language) {
     || pool[0];
 }
 
-function takeVoiceSpeechUtterance(stream) {
+function takeVoiceSpeechUtterance(stream, maxChars) {
   let text = '';
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : 160;
   while (stream.queue.length) {
     const next = stream.queue[0];
-    if (text && text.length + next.length > 160) break;
+    if (text && text.length + next.length > limit) break;
     stream.queue.shift();
     text = text ? voiceApi.joinVoiceText(text, next) : next;
   }
   return text;
+}
+
+// Kokoro's WASM inference takes roughly half the duration of the spoken
+// sentence. Start synthesizing the next queued utterance after the current one
+// has been generated, so its audio can start immediately after the current
+// sentence finishes instead of leaving a silent generation gap between them.
+function prefetchVoiceKokoroUtterance(stream, voiceId) {
+  if (!voiceKokoroTts || !stream || stream.kokoroPrefetch || stream.kokoroGenerating) return;
+  if (!isVoiceSpeechStreamCurrent(stream) || !stream.queue.length) return;
+  const text = takeVoiceSpeechUtterance(stream, KOKORO_UTTERANCE_MAX_CHARS);
+  if (!text) return;
+  const prefetch = { text: text, voiceId: voiceId, promise: null };
+  prefetch.promise = voiceKokoroTts.generate(text, { voice: voiceId, speed: 1 }).catch((error) => {
+    if (stream.kokoroPrefetch === prefetch) stream.kokoroPrefetch = null;
+    throw error;
+  });
+  // The turn may be stopped before the prefetched audio is consumed.
+  void prefetch.promise.catch(() => {});
+  stream.kokoroPrefetch = prefetch;
 }
 
 function startVoiceSpeechHeartbeat(stream) {
@@ -406,6 +447,14 @@ function stopDeepSeekSpeech() {
     try { source.onended = null; source.stop(); } catch (error) { /* ignore */ }
   }
   playback.sources.clear();
+  try { if (playback.context && playback.context.state !== 'closed') playback.context.close(); } catch (error) { /* ignore */ }
+}
+
+function stopVoiceKokoroSpeech() {
+  const playback = voiceKokoroSpeech;
+  voiceKokoroSpeech = null;
+  if (!playback) return;
+  try { if (playback.source) { playback.source.onended = null; playback.source.stop(); } } catch (error) { /* ignore */ }
   try { if (playback.context && playback.context.state !== 'closed') playback.context.close(); } catch (error) { /* ignore */ }
 }
 
@@ -543,9 +592,234 @@ async function speakDeepSeekUtterance(stream, text, voiceId, finish, fallback) {
   }
 }
 
+async function loadVoiceKokoro() {
+  if (voiceKokoroTts) return voiceKokoroTts;
+  if (!voiceKokoroLoad) {
+    voiceKokoroLoad = (async () => {
+      const { KokoroTTS, env } = await import(chrome.runtime.getURL('local-voice/kokoro.web.js'));
+      env.allowLocalModels = true;
+      env.allowRemoteModels = false;
+      // Use the plain simd-threaded build: smaller than the asyncify variant and
+      // it does not rely on dynamic Function/eval, which extension CSP forbids.
+      env.wasmPaths = {
+        mjs: chrome.runtime.getURL('local-voice/ort/ort-wasm-simd-threaded.mjs'),
+        wasm: chrome.runtime.getURL('local-voice/ort/ort-wasm-simd-threaded.wasm')
+      };
+      const tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
+        dtype: 'fp32',
+        device: 'wasm',
+        voicePath: chrome.runtime.getURL('models/' + KOKORO_MODEL_ID + '/voices')
+      });
+      voiceKokoroTts = tts;
+      return tts;
+    })().catch((error) => {
+      voiceKokoroLoad = null;
+      throw error;
+    });
+  }
+  return voiceKokoroLoad;
+}
+
+async function speakKokoroUtterance(stream, text, voiceId, finish, fallback, prefetchedAudio) {
+  const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+  if (typeof AudioContextCtor !== 'function') {
+    fallback();
+    return;
+  }
+  let context = null;
+  stream.kokoroGenerating = true;
+  try {
+    if (!voiceKokoroTts) setVoiceStatus('语音对话中 · 正在加载本地音色…', 'active');
+    const tts = await loadVoiceKokoro();
+    if (!isVoiceSpeechStreamCurrent(stream)) return;
+    setVoiceConversationPhase('speaking');
+    const audio = prefetchedAudio
+      ? await prefetchedAudio
+      : await tts.generate(text, { voice: voiceId, speed: 1 });
+    stream.kokoroGenerating = false;
+    if (!isVoiceSpeechStreamCurrent(stream)) return;
+    prefetchVoiceKokoroUtterance(stream, voiceId);
+    context = new AudioContextCtor();
+    const playback = { context: context, source: null };
+    voiceKokoroSpeech = playback;
+    const samples = audio.audio instanceof Float32Array ? audio.audio : audio.data;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const value = Math.abs(samples[i]);
+      if (!Number.isFinite(value)) throw new Error('本地音色生成了无效音频');
+      if (value > peak) peak = value;
+    }
+    if (peak < 1e-6) throw new Error('本地音色生成了静音');
+    const buffer = context.createBuffer(1, samples.length, audio.sampling_rate || 24000);
+    buffer.copyToChannel(samples, 0);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    playback.source = source;
+    source.onended = () => {
+      if (voiceKokoroSpeech !== playback) return;
+      voiceKokoroSpeech = null;
+      try { context.close(); } catch (error) { /* ignore */ }
+      finish(true);
+    };
+    try { await context.resume(); } catch (error) { /* ignore */ }
+    if (!isVoiceSpeechStreamCurrent(stream)) {
+      stopVoiceKokoroSpeech();
+      return;
+    }
+    markVoiceFirstAudio('kokoro-' + voiceId);
+    source.start();
+  } catch (error) {
+    stream.kokoroGenerating = false;
+    if (voiceKokoroSpeech) stopVoiceKokoroSpeech();
+    if (!isVoiceSpeechStreamCurrent(stream)) return;
+    console.warn('WebCopilot: 本地 Kokoro 朗读失败，回退浏览器语音:', error);
+    const rawMessage = error && error.message ? String(error.message) : String(error);
+    const detail = rawMessage ? '：' + rawMessage.slice(0, 200) : '';
+    // Wasm compile failures most often mean the extension still runs an old
+    // manifest (before wasm-unsafe-eval was added); Chrome only rereads the
+    // manifest when the extension is reloaded from chrome://extensions.
+    const blockedByWasmPolicy = /Content Security Policy|wasm-unsafe-eval|Wasm code generation disallowed/i.test(rawMessage);
+    const reloadHint = blockedByWasmPolicy ? '。请在 chrome://extensions 重新加载扩展后再试。' : '';
+    setVoiceStatus('本地 Kokoro 加载失败，已回退浏览器语音' + detail + reloadHint, 'error', { autoHideMs: 8000 });
+    voiceDebug('tts.kokoro.error', {
+      voiceId: voiceId,
+      message: rawMessage
+    });
+    fallback();
+  } finally {
+    stream.kokoroGenerating = false;
+  }
+}
+
+function loadVoiceVadScriptElement(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('无法加载本地 VAD 资源'));
+    };
+    (document.head || document.documentElement).appendChild(script);
+  });
+}
+
+function loadVoiceVadLibrary() {
+  if (window.vad && typeof window.vad.MicVAD === 'function') return Promise.resolve(window.vad);
+  if (!voiceVadScripts) {
+    voiceVadScripts = (async () => {
+      await loadVoiceVadScriptElement(chrome.runtime.getURL('local-voice/ort/ort.min.js'));
+      await loadVoiceVadScriptElement(chrome.runtime.getURL('local-voice/vad/bundle.min.js'));
+      if (!window.vad || typeof window.vad.MicVAD !== 'function') {
+        throw new Error('Silero VAD 运行时不可用');
+      }
+      return window.vad;
+    })().catch((error) => {
+      voiceVadScripts = null;
+      throw error;
+    });
+  }
+  return voiceVadScripts;
+}
+
+function startVoiceVad() {
+  if (!voiceConversationActive || !voiceConversationAudio || voiceVad || voiceVadInit) return;
+  const epoch = voiceVadEpoch;
+  const stream = voiceConversationAudio;
+  const init = (async () => {
+    const vadLib = await loadVoiceVadLibrary();
+    if (epoch !== voiceVadEpoch || voiceConversationAudio !== stream) return;
+    const vad = await vadLib.MicVAD.new({
+      model: 'v6',
+      baseAssetPath: chrome.runtime.getURL('local-voice/vad/'),
+      onnxWASMBasePath: chrome.runtime.getURL('local-voice/ort/'),
+      startOnLoad: false,
+      minSpeechMs: 350,
+      getStream: async () => stream,
+      pauseStream: async () => {},
+      resumeStream: async () => stream,
+      onSpeechStart: () => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechStart(); },
+      onSpeechRealStart: () => { if (epoch === voiceVadEpoch) handleVoiceVadRealSpeechStart(); },
+      onSpeechEnd: () => { if (epoch === voiceVadEpoch) handleVoiceVadSpeechEnd(); }
+    });
+    if (epoch !== voiceVadEpoch || !voiceConversationActive || voiceConversationAudio !== stream) {
+      try { await vad.destroy(); } catch (error) { /* ignore */ }
+      return;
+    }
+    voiceVad = vad;
+    try {
+      await vad.start();
+    } catch (error) {
+      if (voiceVad === vad) voiceVad = null;
+      try { await vad.destroy(); } catch (ignore) { /* ignore */ }
+      throw error;
+    }
+    voiceDebug('vad.start', Object.assign(voiceDebugState(), { model: 'silero-v6' }));
+  })();
+  voiceVadInit = init;
+  init.catch((error) => {
+    console.warn('WebCopilot: 本地 VAD 不可用，继续使用浏览器语音事件:', error);
+    voiceDebug('vad.error', { message: error && error.message ? error.message : String(error) });
+  }).finally(() => {
+    if (voiceVadInit === init) voiceVadInit = null;
+  });
+}
+
+function stopVoiceVad() {
+  voiceVadEpoch++;
+  voiceVadSpeaking = false;
+  voiceVadHeldSend = false;
+  const vad = voiceVad;
+  voiceVad = null;
+  voiceVadInit = null;
+  if (vad) {
+    try {
+      const destroying = vad.destroy();
+      if (destroying && typeof destroying.catch === 'function') void destroying.catch(() => {});
+    } catch (error) { /* ignore */ }
+  }
+}
+
+function handleVoiceVadSpeechStart() {
+  if (!voiceConversationActive) return;
+  voiceVadSpeaking = true;
+  voiceDebug('vad.speech.start', voiceDebugState());
+  if (voiceConversationPhase === 'listening' && voiceAutoSendTimer) {
+    clearVoiceAutoSendTimer('vad-speaking');
+    voiceVadHeldSend = true;
+    setVoiceStatus('语音对话中 · 正在听，稍停发送', 'active');
+  }
+}
+
+function handleVoiceVadRealSpeechStart() {
+  if (!voiceConversationActive || voiceConversationPhase !== 'speaking' ||
+      !voiceSpeechStream || !voiceSpeechStream.speaking) return;
+  if (!voiceTurnTrace || !voiceTurnTrace.firstAudioAt ||
+      performance.now() - voiceTurnTrace.firstAudioAt < 600) return;
+  voiceDebug('vad.bargein', voiceDebugState());
+  interruptVoiceConversationSpeech();
+}
+
+function handleVoiceVadSpeechEnd() {
+  if (!voiceConversationActive) return;
+  voiceVadSpeaking = false;
+  voiceDebug('vad.speech.end', voiceDebugState());
+  if (!voiceVadHeldSend) return;
+  voiceVadHeldSend = false;
+  if (voiceConversationPhase === 'listening') scheduleVoiceConversationAutoSend();
+}
+
 function pumpVoiceSpeechStream(stream) {
   if (!isVoiceSpeechStreamCurrent(stream) || stream.speaking) return;
-  const text = takeVoiceSpeechUtterance(stream);
+  const prefetched = stream.kokoroPrefetch;
+  let text;
+  if (prefetched) {
+    stream.kokoroPrefetch = null;
+    text = prefetched.text;
+  } else {
+    text = takeVoiceSpeechUtterance(stream, voiceTtsVoice.startsWith('kokoro:') ? KOKORO_UTTERANCE_MAX_CHARS : 160);
+  }
   if (!text) {
     if (stream.responseDone) maybeFinishVoiceSpeechStream(stream);
     return;
@@ -562,7 +836,7 @@ function pumpVoiceSpeechStream(stream) {
       failVoiceSpeechStream(stream, '朗读回答失败，语音对话已结束。');
       return;
     }
-    if (stream.queue.length) {
+    if (stream.queue.length || stream.kokoroPrefetch) {
       pumpVoiceSpeechStream(stream);
       return;
     }
@@ -574,6 +848,10 @@ function pumpVoiceSpeechStream(stream) {
   };
   if (voiceTtsVoice === 'stella' || voiceTtsVoice === 'tide') {
     speakDeepSeekUtterance(stream, text, voiceTtsVoice, finish, () => speakBrowserUtterance(stream, text, finish));
+  } else if (voiceTtsVoice.startsWith('kokoro:')) {
+    const voiceId = (prefetched && prefetched.voiceId) || voiceTtsVoice.slice('kokoro:'.length);
+    speakKokoroUtterance(stream, text, voiceId, finish, () => speakBrowserUtterance(stream, text, finish),
+      prefetched && prefetched.promise);
   } else {
     speakBrowserUtterance(stream, text, finish);
   }
@@ -584,13 +862,17 @@ function queueVoiceSpeechChunks(stream, chunks) {
   const synth = window.speechSynthesis;
   const Utterance = window.SpeechSynthesisUtterance;
   const useDeepSeek = voiceTtsVoice === 'stella' || voiceTtsVoice === 'tide';
-  if (!useDeepSeek && (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function')) {
+  const useKokoro = voiceTtsVoice.startsWith('kokoro:');
+  if (!useDeepSeek && !useKokoro && (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function')) {
     failVoiceSpeechStream(stream, '当前浏览器不支持语音朗读，语音对话已结束。');
     return;
   }
   for (const chunk of chunks) stream.queue.push(chunk);
   setVoiceConversationPhase('speaking');
   pumpVoiceSpeechStream(stream);
+  if (voiceTtsVoice.startsWith('kokoro:') && stream.speaking) {
+    prefetchVoiceKokoroUtterance(stream, voiceTtsVoice.slice('kokoro:'.length));
+  }
 }
 
 function feedVoiceReplyStream(content, flush) {
@@ -634,7 +916,14 @@ function scheduleVoiceConversationAutoSend() {
     voiceDebug('schedule.skip', Object.assign(voiceDebugState(), { reason: 'asr-pending' }));
     return;
   }
+  if (voiceVadSpeaking) {
+    clearVoiceAutoSendTimer('vad-speaking');
+    voiceVadHeldSend = true;
+    voiceDebug('schedule.skip', Object.assign(voiceDebugState(), { reason: 'vad-speaking' }));
+    return;
+  }
   clearVoiceAutoSendTimer('reschedule');
+  voiceVadHeldSend = false;
   if (!voiceTurnTrace) voiceTurnTrace = newVoiceTurnTrace();
   if (!voiceTurnTrace.finalAt) voiceTurnTrace.finalAt = performance.now();
   const delay = voiceApi.conversationPauseMs(userInput.value.trim());
@@ -977,6 +1266,7 @@ function stopVoiceConversation() {
     enableInput();
   }
   stopVoiceSpeech();
+  stopVoiceVad();
   cancelVoiceConversationAudio();
   if (voiceController && voiceController.isActive()) {
     voiceSuppressIdleNotice = true;
@@ -1003,6 +1293,13 @@ async function startVoiceConversation() {
   await prepareVoiceConversationAudio();
   if (!voiceConversationActive || voiceConversationTurnId !== turnId) return;
   startVoiceInput();
+  startVoiceVad();
+  if (voiceTtsVoice.startsWith('kokoro:')) {
+    // Warm the model while listening so the first reply does not wait for it.
+    void loadVoiceKokoro().catch((error) => {
+      console.warn('WebCopilot: 本地 Kokoro 预加载失败，将在需要朗读时重试:', error);
+    });
+  }
 }
 
 function startVoiceConversationListening() {
@@ -1279,6 +1576,19 @@ function applyVoiceTranscriptText(text) {
   }
 }
 
+function handleVoiceSpeechStart() {
+  if (!voiceConversationActive || voiceConversationPhase !== 'listening') return;
+  const hadTimer = Boolean(voiceAutoSendTimer);
+  voiceVadHeldSend = false;
+  if (hadTimer) {
+    clearVoiceAutoSendTimer('speech-start');
+    setVoiceStatus('语音对话中 · 正在听，稍停发送', 'active');
+  }
+  if (voiceAsrDraft) cancelVoiceAsrDraft();
+  voiceTurnTrace = newVoiceTurnTrace();
+  voiceDebug('speech.start', Object.assign(voiceDebugState(), { clearedTimer: hadTimer }));
+}
+
 function handleVoiceTranscript(transcript) {
   const text = transcript && transcript.text ? String(transcript.text) : '';
   const finalChars = transcript && transcript.finalText ? String(transcript.finalText).length : 0;
@@ -1296,6 +1606,7 @@ function handleVoiceTranscript(transcript) {
     if (voiceConversationActive) {
       clearVoiceAutoSendTimer('empty-result');
       cancelVoiceAsrDraft();
+      voiceVadHeldSend = false;
     }
     return;
   }
@@ -1305,6 +1616,7 @@ function handleVoiceTranscript(transcript) {
     }));
     return;
   }
+  voiceVadHeldSend = false;
   voiceTranscriptText = text;
   applyVoiceTranscriptText(text);
   voiceDebug('result', Object.assign(voiceDebugState(), {
@@ -1368,7 +1680,9 @@ function normalizeVoiceLanguageSetting(value) {
 }
 
 function normalizeVoiceTtsVoice(value) {
-  return value === 'stella' || value === 'tide' ? value : 'browser';
+  return value === 'stella' || value === 'tide' ||
+    /^kokoro:(zf_001|zf_073|zm_009|zm_010)$/.test(String(value || ''))
+    ? value : 'browser';
 }
 
 function configuredVoiceLanguage() {
@@ -1396,6 +1710,7 @@ function setupVoiceInput() {
     lang: configuredVoiceLanguage(),
     onStateChange: handleVoiceStateChange,
     onTranscript: handleVoiceTranscript,
+    onSpeechStart: handleVoiceSpeechStart,
     onError: handleVoiceError
   });
   updateVoiceButtonUi();
@@ -2658,95 +2973,8 @@ async function updateStatus(chatId, content, status, type = 'info') {
   await updateStreamContent(chatId, content || '', statusData);
 }
 
-// ---- API 协议适配（DeepSeek OpenAI 兼容端点 / Anthropic 兼容端点）----
-// Anthropic 兼容端点（api.deepseek.com/anthropic）支持服务端联网搜索：
-// web_search 工具由 DeepSeek 服务端执行，产生额外模型与搜索费用
-function buildApiRequest(apiSettings, apiKey, messageHistory, personalPrompt) {
-  const extraSystem = typeof personalPrompt === 'string' ? personalPrompt.trim() : '';
-  if (apiSettings.apiProtocol === 'anthropic') {
-    const body = {
-      model: apiSettings.apiModel || 'deepseek-flash',
-      max_tokens: 6400,
-      messages: messageHistory,
-      stream: true
-    };
-    if (extraSystem) body.system = extraSystem;
-    if (apiSettings.webSearchEnabled) {
-      body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }];
-    }
-    return {
-      url: 'https://api.deepseek.com/anthropic/v1/messages',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
-      },
-      body: body
-    };
-  }
-
-  return {
-    url: 'https://api.deepseek.com/v1/chat/completions',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`
-    },
-    body: {
-      model: apiSettings.apiModel || 'deepseek-chat',
-      messages: extraSystem ? [{ role: 'system', content: extraSystem }, ...messageHistory] : messageHistory,
-      stream: true,
-      temperature: 0.7,
-      max_tokens: 6400
-    }
-  };
-}
-
-// 解析单行 SSE 数据，统一为 { type: 'content'|'keepalive'|'search'|'done'|'ignore', text }
-function parseStreamLine(apiSettings, line) {
-  if (apiSettings.apiProtocol === 'anthropic') {
-    if (!line.startsWith('data: ')) return { type: 'ignore' };
-    let data;
-    try {
-      data = JSON.parse(line.slice(6));
-    } catch (e) {
-      return { type: 'ignore' };
-    }
-    switch (data.type) {
-      case 'content_block_delta':
-        if (data.delta && data.delta.type === 'text_delta' && data.delta.text) {
-          return { type: 'content', text: data.delta.text };
-        }
-        return { type: 'ignore' };
-      case 'content_block_start':
-        if (data.content_block && data.content_block.type === 'server_tool_use' && data.content_block.name === 'web_search') {
-          return { type: 'search' };
-        }
-        return { type: 'ignore' };
-      case 'ping':
-        return { type: 'keepalive' };
-      case 'message_stop':
-        return { type: 'done' };
-      default:
-        return { type: 'ignore' };
-    }
-  }
-
-  // OpenAI 兼容端点
-  if (line.trim() === ': keep-alive') return { type: 'keepalive' };
-  if (!line.startsWith('data: ')) return { type: 'ignore' };
-  const data = line.slice(6);
-  if (data === '[DONE]') return { type: 'done' };
-  try {
-    const parsed = JSON.parse(data);
-    const content = parsed.choices[0] && parsed.choices[0].delta && parsed.choices[0].delta.content || '';
-    return content ? { type: 'content', text: content } : { type: 'ignore' };
-  } catch (e) {
-    return { type: 'ignore' };
-  }
-}
-
-// FreeHand 浏览器代理：一个用户回合内运行“模型 → 工具 → 模型”的循环，
-// 工具调用/步骤展示与普通聊天的消息/状态保存共用同一套 UI 数据结构。
+// FreeHand Personal Agent：一个用户回合内运行“模型 → 工具 → 模型”的循环。
+// OpenAI 兼容与 Anthropic 兼容协议都从这里进入；协议只改变请求/流适配器。
 async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, voicePrompt) {
   const chatId = currentChatId;
   const messageElement = await addMessage('', 'assistant');
@@ -2791,7 +3019,9 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
   try {
     const result = await freeHandApi.runFreeHandAgent({
       apiKey: apiKey,
-      model: apiSettings.apiModel || 'deepseek-chat',
+      apiProtocol: apiSettings.apiProtocol === 'anthropic' ? 'anthropic' : 'openai',
+      webSearchEnabled: Boolean(apiSettings.webSearchEnabled),
+      model: apiSettings.apiModel || (apiSettings.apiProtocol === 'anthropic' ? 'deepseek-flash' : 'deepseek-chat'),
       conversation: conversation,
       signal: signal,
       maxSteps: freehandMaxSteps,
@@ -2860,6 +3090,9 @@ async function runFreehandTurn(apiSettings, apiKey, conversation, nowContext, vo
           lastReasoningAt = now;
           void updateStatus(chatId, streamedText, 'DeepSeek 正在思考…');
         }
+      },
+      onSearch: () => {
+        void updateStatus(chatId, streamedText, '正在联网搜索...');
       },
       onToolStart: (step) => {
         const message = latestAssistant();
@@ -2947,235 +3180,41 @@ async function sendMessage() {
   if (!message || userInput.disabled) return;
 
   disableInput();
-  let keepAliveCount = 0;
-  let lastKeepAliveTime = 0;
-  let retryCount = 0;
-  const MAX_RETRIES = 100; // 设置一个较大的重试次数限制
-
   try {
     if (!isExtensionContextValid()) {
       throw new Error('扩展上下文已失效，请刷新页面重试');
     }
 
-    // 检查网络连接
     const isNetworkConnected = await checkNetworkConnection();
     if (!isNetworkConnected) {
       throw new Error('网络连接不可用，请检查网络设置');
     }
 
-    // 添加用户消息
     await addMessage(message, 'user');
     userInput.value = '';
 
-    // 读取 API 设置（Key、协议、模型、联网搜索）
     const apiSettings = await new Promise((resolve) => {
       chrome.storage.sync.get(['deepseekApiKey', 'apiProtocol', 'apiModel', 'webSearchEnabled'], resolve);
     });
     const apiKey = apiSettings.deepseekApiKey;
-
     if (!apiKey) {
       throw new Error('尚未配置 API Key，请右键点击扩展图标，选择"选项"进行设置');
     }
     const nowContext = await buildNowContextForRequest();
     const voicePrompt = voiceConversationSubmitting ? VOICE_CONVERSATION_PROMPT : '';
 
-    // Personal Agent：DeepSeek Chat Completions 上的每个回合都是同一个 FreeHand 循环。
-    // 模型自己决定是否调用 browser / context / memory；不再需要先切换模式。
-    if (freeHandApi.shouldUsePersonalAgent(apiSettings)) {
-      const conversation = [];
-      for (const msg of messages) {
-        if (msg.type === 'error') continue;
-        conversation.push({
-          role: msg.type === 'user' ? 'user' : 'assistant',
-          content: msg.content || ''
-        });
-      }
-      await runFreehandTurn(apiSettings, apiKey, conversation, nowContext, voicePrompt);
-      return;
-    }
-
-    // 准备消息历史（合并连续同角色消息；Anthropic 协议要求 user/assistant 交替）
-    const messageHistory = [];
+    const conversation = [];
     for (const msg of messages) {
-      const role = msg.type === 'user' ? 'user' : 'assistant';
-      const last = messageHistory[messageHistory.length - 1];
-      if (last && last.role === role) {
-        last.content += '\n\n' + msg.content;
-      } else {
-        messageHistory.push({ role: role, content: msg.content });
-      }
-    }
-
-    // 创建一个空的助手消息元素
-    const messageElement = await addMessage('', 'assistant');
-    loadingMessageElement = messageElement;
-    loadingStartTime = Date.now();
-    
-    await updateStatus(currentChatId, '', '正在等待 DeepSeek 服务器响应...');
-
-    let currentMessage = '';
-    console.log('WebCopilot: 开始新的对话');
-
-    // 创建新的 AbortController
-    currentController = new AbortController();
-    
-    async function makeRequest() {
-      console.log('WebCopilot: 正在连接服务器...');
-      await updateStatus(currentChatId, currentMessage, `正在连接服务器...（第 ${retryCount + 1} 次尝试）`);
-      
-      const personalPrompt = [
-        personalMemoryEnabled && personalMemory.profile
-          ? personalMemoryApi.buildProfilePrompt(personalMemory.profile)
-          : '',
-        nowContext,
-        voicePrompt
-      ].filter(Boolean).join('\n\n');
-      const apiRequest = buildApiRequest(apiSettings, apiKey, messageHistory, personalPrompt);
-      const response = await fetch(apiRequest.url, {
-        method: 'POST',
-        headers: apiRequest.headers,
-        body: JSON.stringify(apiRequest.body),
-        signal: currentController.signal
+      if (msg.type === 'error') continue;
+      conversation.push({
+        role: msg.type === 'user' ? 'user' : 'assistant',
+        content: msg.content || ''
       });
-
-      console.log('WebCopilot: 服务器响应状态:', response.status);
-      await updateStatus(currentChatId, currentMessage, `已连接到服务器，等待响应...（第 ${retryCount + 1} 次尝试）`);
-      
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        console.error('WebCopilot: API 错误详情:', errorData);
-        
-        let errorMessage = '调用 API 失败';
-        if (response.status === 401) {
-          errorMessage = 'API Key 无效或已过期，请检查设置';
-        } else if (response.status === 429) {
-          errorMessage = 'API 调用次数已达到限制';
-        } else if (response.status >= 500) {
-          errorMessage = 'DeepSeek 服务器暂时不可用，请稍后重试';
-        }
-        
-        throw new Error(`${errorMessage}: ${response.status} - ${errorData.error?.message || '未知错误'}`);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let hasReceivedContent = false;
-      let shouldRetry = false;
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            if (line.trim() === '') continue;
-
-            const streamEvent = parseStreamLine(apiSettings, line);
-            if (streamEvent.type === 'keepalive') {
-              keepAliveCount++;
-              lastKeepAliveTime = Date.now();
-              console.log(`WebCopilot: 收到第 ${keepAliveCount} 个保活信号`);
-              await updateStatus(currentChatId, currentMessage, `正在等待服务器响应...（第 ${retryCount + 1} 次尝试，已收到 ${keepAliveCount} 个保活信号）`);
-            } else if (streamEvent.type === 'search') {
-              console.log('WebCopilot: 模型正在联网搜索');
-              await updateStatus(currentChatId, currentMessage, '正在联网搜索...');
-            } else if (streamEvent.type === 'content') {
-              if (!hasReceivedContent) {
-                console.log('WebCopilot: 开始接收内容');
-                hasReceivedContent = true;
-                await updateStatus(currentChatId, currentMessage, `正在生成回复...（第 ${retryCount + 1} 次尝试）`);
-              }
-              currentMessage += streamEvent.text;
-              // 更新所有标签页的内容
-              await updateStreamContent(currentChatId, currentMessage);
-            } else if (streamEvent.type === 'done') {
-              console.log('WebCopilot: 收到流结束信号');
-              // 只有在没有收到任何内容的情况下才重试
-              if (!hasReceivedContent) {
-                console.log('WebCopilot: 未收到内容，准备重试');
-                shouldRetry = true;
-              } else {
-                console.log('WebCopilot: 已收到内容，完成对话');
-                await updateStatus(currentChatId, currentMessage, '回复完成', 'success');
-              }
-              break;
-            }
-          }
-
-          // 检查是否超过最大等待时间
-          if (Date.now() - loadingStartTime >= MAX_WAIT_TIME) {
-            await updateStatus(currentChatId, currentMessage, '已达到最大等待时间（30分钟），停止重试', 'warning');
-            return;
-          }
-
-          // 检查最后一次 keep-alive 是否超过 30 秒
-          if (lastKeepAliveTime && Date.now() - lastKeepAliveTime > 30000 && !hasReceivedContent) {
-            console.log('WebCopilot: 30秒内未收到保活信号且未收到内容，准备重试');
-            shouldRetry = true;
-            break;
-          }
-        }
-      } catch (e) {
-        if (e.name === 'AbortError') {
-          console.log('WebCopilot: 流读取被中断');
-          throw new Error('对话已取消');
-        } else {
-          throw e;
-        }
-      } finally {
-        reader.releaseLock();
-      }
-
-      return { shouldRetry, hasReceivedContent };
     }
 
-    // 开始重试循环
-    while (retryCount < MAX_RETRIES) {
-      try {
-        const result = await makeRequest();
-        
-        if (!result.shouldRetry) {
-          // 如果不需要重试，说明已经成功完成
-          if (result.hasReceivedContent) {
-            await updateStatus(currentChatId, currentMessage, '回复完成', 'success');
-          } else {
-            throw new Error('服务器没有返回有效内容');
-          }
-          break;
-        }
-
-        // 如果需要重试，增加重试计数
-        retryCount++;
-        keepAliveCount = 0;
-        console.log(`WebCopilot: 开始第 ${retryCount + 1} 次尝试`);
-        
-        // 检查是否超过最大等待时间
-        if (Date.now() - loadingStartTime >= MAX_WAIT_TIME) {
-          await updateStatus(currentChatId, currentMessage, '已达到最大等待时间（30分钟），停止重试', 'warning');
-          break;
-        }
-
-        // 等待一小段时间再重试
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      } catch (error) {
-        if (error.message === '对话已取消') {
-          throw error;
-        }
-        console.error(`WebCopilot: 第 ${retryCount + 1} 次尝试失败:`, error);
-        retryCount++;
-        
-        // 如果是致命错误，直接抛出
-        if (error.message.includes('API Key') || error.message.includes('调用次数已达到限制')) {
-          throw error;
-        }
-      }
-    }
-
+    // API 协议只决定模型接入端点与请求/流格式，不是 Agent / Chat 模式。
+    // 文字、语音、两种协议都进入同一个 FreeHand 循环。
+    await runFreehandTurn(apiSettings, apiKey, conversation, nowContext, voicePrompt);
   } catch (error) {
     console.error('WebCopilot: 对话错误:', error);
     if (loadingMessageElement) {

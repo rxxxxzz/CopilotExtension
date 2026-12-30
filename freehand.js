@@ -5,7 +5,8 @@
 //   - 一个环境工具：browser（读取当前网页、标签页、选中文本；也支持查找/滚动/打开/切换/点击）
 //   - 模型自己管理上下文：context 工具可以查看、改写、丢弃本轮消息（类似 FreeHand 可编辑的 transcript）
 //   - 每轮追加一行用量：轮次、上下文字符数、token 数、耗时
-//   - 当前模型接口只支持 DeepSeek（OpenAI 兼容 Chat Completions + function calling）
+//   - 模型接入两种协议：DeepSeek OpenAI 兼容 Chat Completions 与 Anthropic 兼容 Messages；
+//     协议只决定请求/流的编码，循环、工具和执行路径完全相同
 //
 // 与上游的差异：扩展里没有 bash，也没有本地文件系统；页面文本是外界不可信数据，
 // 所以这里的“环境”是 Chrome 标签页。核心逻辑不依赖 Chrome API，可直接用 Node 测试；
@@ -20,6 +21,7 @@
     : (root && root.PersonalMemory);
 
   const DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions';
+  const ANTHROPIC_URL = 'https://api.deepseek.com/anthropic/v1/messages';
   const MAX_STEPS = 24;
   const MAX_TOOL_RESULT_CHARS = 32000;
   const DEFAULT_PAGE_CHARS = 12000;
@@ -319,7 +321,9 @@
       toolCalls: [],
       finishReason: null,
       usage: null,
-      model: null
+      model: null,
+      contentBlocks: [],
+      anthropicToolByBlock: {}
     };
   }
 
@@ -364,6 +368,119 @@
     return out;
   }
 
+  function mapAnthropicStopReason(reason) {
+    switch (reason) {
+      case 'end_turn':
+      case 'stop_sequence':
+      case 'pause_turn':
+        return 'stop';
+      case 'max_tokens':
+        return 'length';
+      case 'tool_use':
+        return 'tool_calls';
+      case 'refusal':
+        return 'content_filter';
+      default:
+        return reason || null;
+    }
+  }
+
+  // 合并一个 Anthropic Messages 流事件；返回本次新增的文本 / 推理文本。
+  // 同时保留原始 content blocks，下一轮原样回传（含 server_tool_use 与签名）。
+  function applyAnthropicStreamEvent(acc, payload) {
+    const out = { text: '', reasoning: '', search: false };
+    if (!payload || typeof payload !== 'object') return out;
+
+    if (payload.type === 'message_start') {
+      if (payload.message && payload.message.usage) acc.usage = payload.message.usage;
+      if (payload.message && payload.message.model) acc.model = payload.message.model;
+      return out;
+    }
+
+    if (payload.type === 'content_block_start') {
+      const index = Number.isInteger(payload.index) ? payload.index : acc.contentBlocks.length;
+      const block = JSON.parse(JSON.stringify(payload.content_block || {}));
+      acc.contentBlocks[index] = block;
+      if (block.type === 'text' && block.text) {
+        acc.content += block.text;
+        out.text += block.text;
+      } else if (block.type === 'thinking' && block.thinking) {
+        acc.reasoning += block.thinking;
+        out.reasoning += block.thinking;
+      } else if (block.type === 'tool_use') {
+        const call = {
+          id: block.id || '',
+          type: 'function',
+          function: { name: block.name || '', arguments: '' }
+        };
+        acc.toolCalls.push(call);
+        acc.anthropicToolByBlock[index] = call;
+      } else if (block.type === 'server_tool_use') {
+        out.search = true;
+      }
+      return out;
+    }
+
+    if (payload.type === 'content_block_delta') {
+      const index = Number.isInteger(payload.index) ? payload.index : acc.contentBlocks.length - 1;
+      const block = acc.contentBlocks[index];
+      const delta = payload.delta || {};
+      if (delta.type === 'text_delta') {
+        const text = delta.text || '';
+        if (block) block.text = (block.text || '') + text;
+        acc.content += text;
+        out.text += text;
+      } else if (delta.type === 'thinking_delta') {
+        const thinking = delta.thinking || '';
+        if (block) block.thinking = (block.thinking || '') + thinking;
+        acc.reasoning += thinking;
+        out.reasoning += thinking;
+      } else if (delta.type === 'signature_delta') {
+        if (block) block.signature = (block.signature || '') + (delta.signature || '');
+      } else if (delta.type === 'input_json_delta') {
+        const call = acc.anthropicToolByBlock[index];
+        if (call) call.function.arguments += delta.partial_json || '';
+      } else if (delta.type === 'citations_delta') {
+        if (block && delta.citation) {
+          if (!Array.isArray(block.citations)) block.citations = [];
+          block.citations.push(delta.citation);
+        }
+      }
+      return out;
+    }
+
+    if (payload.type === 'content_block_stop') {
+      const index = Number.isInteger(payload.index) ? payload.index : acc.contentBlocks.length - 1;
+      const block = acc.contentBlocks[index];
+      const call = acc.anthropicToolByBlock[index];
+      if (block && block.type === 'tool_use' && call) {
+        if (!call.function.arguments.trim()) {
+          call.function.arguments = JSON.stringify(block.input && typeof block.input === 'object' ? block.input : {});
+        }
+        try {
+          const parsed = JSON.parse(call.function.arguments);
+          block.input = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (error) {
+          block.input = {};
+        }
+      }
+      return out;
+    }
+
+    if (payload.type === 'message_delta') {
+      const delta = payload.delta || {};
+      if (delta.stop_reason) acc.finishReason = mapAnthropicStopReason(delta.stop_reason);
+      // message_delta.usage 是整次请求的最终用量；不能与 message_start 的初始值相加。
+      if (payload.usage) acc.usage = payload.usage;
+      return out;
+    }
+
+    if (payload.type === 'message_stop') {
+      acc.anthropicStopped = true;
+    }
+    return out;
+  }
+
   function finalizeToolCalls(acc, idPrefix) {
     const result = [];
     for (const slot of acc.toolCalls) {
@@ -394,6 +511,22 @@
     };
   }
 
+  function normalizeAnthropicUsage(raw) {
+    const usage = raw || {};
+    const promptTokens = Number(usage.input_tokens || 0) +
+      Number(usage.cache_read_input_tokens || 0) +
+      Number(usage.cache_creation_input_tokens || 0);
+    const completionTokens = Number(usage.output_tokens || 0);
+    const details = usage.output_tokens_details || {};
+    return {
+      promptTokens: promptTokens,
+      completionTokens: completionTokens,
+      totalTokens: promptTokens + completionTokens,
+      cachedTokens: Number(usage.cache_read_input_tokens || 0),
+      reasoningTokens: Number(details.thinking_tokens || 0)
+    };
+  }
+
   function addUsage(total, usage) {
     total.promptTokens += usage.promptTokens;
     total.completionTokens += usage.completionTokens;
@@ -403,7 +536,7 @@
     return total;
   }
 
-  // 目前只支持 DeepSeek（OpenAI 兼容 Chat Completions）。
+  // DeepSeek OpenAI 兼容 Chat Completions 适配器。
   function buildDeepSeekRequest(options) {
     const opts = options || {};
     const body = {
@@ -420,6 +553,117 @@
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${opts.apiKey || ''}`
+      },
+      body: body
+    };
+  }
+
+  // ------------------------------------------------------------------------------------------------------------- #
+  // Anthropic 兼容 Messages API 适配器
+  // 只是同一个 agent loop 的另一种请求/流编码，不参与“是否走 Agent”的判定。
+  // ------------------------------------------------------------------------------------------------------------- #
+
+  function toAnthropicTools(tools, options) {
+    const opts = options || {};
+    const out = (Array.isArray(tools) ? tools : []).map((tool) => {
+      const fn = (tool && tool.function) || tool || {};
+      if (!fn.name) return null;
+      return {
+        name: fn.name,
+        description: fn.description || '',
+        input_schema: fn.parameters || { type: 'object', properties: {} }
+      };
+    }).filter(Boolean);
+    if (opts.webSearchEnabled) {
+      out.push({ type: 'web_search_20250305', name: 'web_search', max_uses: 5 });
+    }
+    return out;
+  }
+
+  function anthropicText(content) {
+    if (Array.isArray(content)) {
+      return content.map((block) => {
+        if (typeof block === 'string') return block;
+        return block && block.type === 'text' ? (block.text || '') : '';
+      }).filter(Boolean).join('\n');
+    }
+    return typeof content === 'string' ? content : (content == null ? '' : String(content));
+  }
+
+  // 把循环内统一的 OpenAI 风格可编辑消息转成 Anthropic content blocks。
+  // tool 消息 → user.tool_result；连续同角色合并（tool_result 必须排在文本之前）。
+  function toAnthropicMessages(messages) {
+    const out = [];
+    const append = (role, blocks) => {
+      if (!blocks.length) return;
+      const last = out[out.length - 1];
+      if (last && last.role === role) last.content.push(...blocks);
+      else out.push({ role: role, content: blocks });
+    };
+    for (const message of Array.isArray(messages) ? messages : []) {
+      if (!message || message.role === 'system') continue;
+      if (message.role === 'tool') {
+        append('user', [{
+          type: 'tool_result',
+          tool_use_id: message.tool_call_id || '',
+          content: anthropicText(message.content)
+        }]);
+        continue;
+      }
+      if (message.role === 'assistant') {
+        if (Array.isArray(message.anthropicContent) && message.anthropicContent.length) {
+          // 原样回传 server_tool_use / web_search_tool_result / thinking 等块；
+          // 联网搜索和思考在下一轮需要它们的签名与引用。
+          append('assistant', JSON.parse(JSON.stringify(message.anthropicContent)));
+          continue;
+        }
+        const blocks = [];
+        const text = anthropicText(message.content);
+        if (text) blocks.push({ type: 'text', text: text });
+        for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+          const fn = (call && call.function) || {};
+          let input = {};
+          try {
+            input = fn.arguments ? JSON.parse(fn.arguments) : {};
+          } catch (error) {
+            input = {};
+          }
+          if (!input || typeof input !== 'object' || Array.isArray(input)) input = {};
+          blocks.push({ type: 'tool_use', id: (call && call.id) || '', name: fn.name || '', input: input });
+        }
+        append('assistant', blocks);
+        continue;
+      }
+      if (message.role === 'user') {
+        const text = anthropicText(message.content);
+        if (text) append('user', [{ type: 'text', text: text }]);
+      }
+    }
+    return out;
+  }
+
+  function buildAnthropicRequest(options) {
+    const opts = options || {};
+    const messages = Array.isArray(opts.messages) ? opts.messages : [];
+    const system = messages
+      .filter((message) => message && message.role === 'system')
+      .map((message) => anthropicText(message.content))
+      .filter(Boolean)
+      .join('\n\n');
+    const body = {
+      model: opts.model || 'deepseek-flash',
+      max_tokens: Number(opts.maxTokens) || 8192,
+      stream: true,
+      messages: toAnthropicMessages(messages),
+      tools: toAnthropicTools(opts.tools || TOOLS, { webSearchEnabled: Boolean(opts.webSearchEnabled) })
+    };
+    if (system) body.system = system;
+    return {
+      url: ANTHROPIC_URL,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': opts.apiKey || '',
+        'anthropic-version': '2023-06-01'
       },
       body: body
     };
@@ -554,7 +798,11 @@
       }
       const content = String(input.content == null ? '' : input.content);
       const before = contentChars(editable[index]);
-      editable[index] = { ...editable[index], content };
+      const replacement = { ...editable[index], content };
+      // 用户/模型改写了 assistant 文本后，旧的原始 Anthropic blocks 已过时：
+      // 下一次请求按新的 content 重新生成文本（tool_use 由 tool_calls 重建）。
+      delete replacement.anthropicContent;
+      editable[index] = replacement;
       return {
         state: 'done',
         summary: `替换消息 #${index}（${before} → ${content.length} 字符）`,
@@ -685,13 +933,14 @@
    * Run one user turn with the FreeHand-style loop.
    *
    * options:
-   *   apiKey, model
+   *   apiKey, model, apiProtocol ('openai' | 'anthropic'), webSearchEnabled
    *   conversation: [{role:'user'|'assistant', content}] (不含本轮 assistant 占位消息)
    *   executeBrowser(args) -> {state, summary, output}  （由集成层提供）
    *   personalMemoryEnabled, personalProfile, nowContext, voicePrompt, executeMemory(args) -> {state, summary, output}
    *     （Personal Memory 常驻 prompt；executeMemory 存在时再暴露 memory 写工具）
    *   signal, fetchImpl, maxSteps, maxTokens
    *   onText(delta, allText, step), onReasoning(delta, step)
+   *   onSearch(step) — Anthropic 协议的 server_tool_use 开始
    *   onToolStart({id, tool, action, label, detail, startedAt})
    *   onToolEnd({...step, state, summary, output, durationMs})
    *   onNote({turn, contextChars, totalTokens, promptTokens, completionTokens, elapsedSec})
@@ -702,7 +951,9 @@
     const opts = options || {};
     const apiKey = opts.apiKey;
     if (!apiKey) throw new Error('尚未配置 API Key，请右键点击扩展图标，选择"选项"进行设置');
-    const model = opts.model || 'deepseek-chat';
+    const apiProtocol = opts.apiProtocol === 'anthropic' ? 'anthropic' : 'openai';
+    const useAnthropic = apiProtocol === 'anthropic';
+    const model = opts.model || (useAnthropic ? 'deepseek-flash' : 'deepseek-chat');
     const signal = opts.signal || null;
     const fetchImpl = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
     if (!fetchImpl) throw new Error('当前环境不支持 fetch');
@@ -739,13 +990,23 @@
       if (signal && signal.aborted) throw abortError();
       turns = step;
 
-      const request = buildDeepSeekRequest({
-        apiKey: apiKey,
-        model: model,
-        messages: [{ role: 'system', content: systemPrompt }, ...editable],
-        tools: toolDefs,
-        maxTokens: opts.maxTokens
-      });
+      const messagesForRequest = [{ role: 'system', content: systemPrompt }, ...editable];
+      const request = useAnthropic
+        ? buildAnthropicRequest({
+            apiKey: apiKey,
+            model: model,
+            messages: messagesForRequest,
+            tools: toolDefs,
+            webSearchEnabled: Boolean(opts.webSearchEnabled),
+            maxTokens: opts.maxTokens
+          })
+        : buildDeepSeekRequest({
+            apiKey: apiKey,
+            model: model,
+            messages: messagesForRequest,
+            tools: toolDefs,
+            maxTokens: opts.maxTokens
+          });
       const response = await fetchImpl(request.url, {
         method: 'POST',
         headers: request.headers,
@@ -781,7 +1042,14 @@
         if (payload && payload.error) {
           throw new Error((payload.error && payload.error.message) || JSON.stringify(payload.error));
         }
-        const chunk = applyCompletionChunk(acc, payload);
+        let chunk;
+        if (useAnthropic) {
+          chunk = applyAnthropicStreamEvent(acc, payload);
+          if (payload.type === 'message_stop') sawDone = true;
+          if (chunk.search) await emit('onSearch', step);
+        } else {
+          chunk = applyCompletionChunk(acc, payload);
+        }
         if (chunk.text) {
           streamed += chunk.text;
           await emit('onText', chunk.text, streamed, step);
@@ -815,13 +1083,15 @@
         try { reader.releaseLock(); } catch (error) { /* ignore */ }
       }
 
-      addUsage(totals, normalizeUsage(acc.usage));
+      addUsage(totals, useAnthropic ? normalizeAnthropicUsage(acc.usage) : normalizeUsage(acc.usage));
       lastFinish = acc.finishReason || null;
-      const toolCalls = finalizeToolCalls(acc, `call_${step}`);
+      const toolCalls = useAnthropic
+        ? acc.toolCalls.filter((call) => call && call.function && call.function.name)
+        : finalizeToolCalls(acc, `call_${step}`);
       const stepText = acc.content || '';
 
       if (!toolCalls.length) {
-        if (!streamed.trim()) throw new Error('DeepSeek 没有返回有效内容，请重试');
+        if (!streamed.trim()) throw new Error('模型没有返回有效内容，请重试');
         return {
           content: streamed,
           finalContent: stepText,
@@ -833,13 +1103,23 @@
         };
       }
 
-      // DeepSeek 的思考模型要求工具调用轮把 reasoning_content 原样传回；普通模型传空串也可接受。
-      editable.push({
-        role: 'assistant',
-        content: stepText,
-        tool_calls: toolCalls,
-        reasoning_content: acc.reasoning || ''
-      });
+      if (useAnthropic) {
+        // Anthropic 下一轮要拿回完整的 content blocks（包括思考签名、server tool 块）。
+        editable.push({
+          role: 'assistant',
+          content: stepText,
+          tool_calls: toolCalls,
+          anthropicContent: acc.contentBlocks.filter(Boolean)
+        });
+      } else {
+        // DeepSeek 的思考模型要求工具调用轮把 reasoning_content 原样传回；普通模型传空串也可接受。
+        editable.push({
+          role: 'assistant',
+          content: stepText,
+          tool_calls: toolCalls,
+          reasoning_content: acc.reasoning || ''
+        });
+      }
 
       for (const call of toolCalls) {
         if (signal && signal.aborted) throw abortError();
@@ -2225,15 +2505,9 @@
   // exports
   // ------------------------------------------------------------------------------------------------------------- #
 
-  // 个人代理只在能提供工具循环的 DeepSeek Chat Completions 路径上启用。
-  // Anthropic 兼容协议暂时保留原有普通聊天与 web_search，等 provider adapter 接入同一循环。
-  function shouldUsePersonalAgent(apiSettings) {
-    const settings = apiSettings || {};
-    return settings.apiProtocol !== 'anthropic';
-  }
-
   const api = {
     DEEPSEEK_URL: DEEPSEEK_URL,
+    ANTHROPIC_URL: ANTHROPIC_URL,
     MAX_STEPS: MAX_STEPS,
     DEFAULT_PAGE_CHARS: DEFAULT_PAGE_CHARS,
     MAX_PAGE_CHARS: MAX_PAGE_CHARS,
@@ -2247,13 +2521,18 @@
     CONTEXT_TOOL: CONTEXT_TOOL,
     MEMORY_TOOL: MEMORY_TOOL,
     buildSystemPrompt: buildSystemPrompt,
-    shouldUsePersonalAgent: shouldUsePersonalAgent,
     SseParser: SseParser,
     createCompletionAccumulator: createCompletionAccumulator,
     applyCompletionChunk: applyCompletionChunk,
+    applyAnthropicStreamEvent: applyAnthropicStreamEvent,
     finalizeToolCalls: finalizeToolCalls,
     normalizeUsage: normalizeUsage,
+    normalizeAnthropicUsage: normalizeAnthropicUsage,
     buildDeepSeekRequest: buildDeepSeekRequest,
+    buildAnthropicRequest: buildAnthropicRequest,
+    toAnthropicTools: toAnthropicTools,
+    toAnthropicMessages: toAnthropicMessages,
+    mapAnthropicStopReason: mapAnthropicStopReason,
     errorMessageForHttp: errorMessageForHttp,
     prepareConversation: prepareConversation,
     applyContextTool: applyContextTool,

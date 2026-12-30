@@ -2,7 +2,7 @@
 
 WebCopilot 的 Personal Agent 以 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) harness 为内核，
 是它的浏览器原生移植。它**不依赖**本地 Python 运行时，也不启动本地 FreeHand 服务；扩展自己在侧边栏里运行同一套思路。
-使用 DeepSeek 兼容协议时，**每个用户回合都进入这个循环**，不再有单独的 FreeHand 模式开关；Anthropic 兼容协议暂时保留普通聊天与联网搜索：
+无论使用 OpenAI 兼容还是 Anthropic 兼容协议，**每个用户回合都进入这个循环**；协议只决定模型接入端点与请求/流格式，不是 Agent / Chat 模式，也没有单独的 FreeHand 模式开关：
 
 | FreeHand 上游 | WebCopilot |
 | --- | --- |
@@ -12,7 +12,7 @@ WebCopilot 的 Personal Agent 以 [microsoft/FreeHand](https://github.com/micros
 | 会话之外的 Personal Memory | 单份可编辑画像 + 可选的观察日志（请求时拼一小块“此刻”上下文，见下文） |
 | 每轮追加轮次、上下文大小、tokens、耗时 | `[freehand] turn N · context … chars · tokens … · elapsed …s` |
 | 模型自己决定何时结束（不调用工具） | 模型返回不带 `tool_calls` 的文本回复即结束 |
-| 多个模型供应商 | 目前只有 DeepSeek（OpenAI 兼容 Chat Completions）；Anthropic 兼容协议尚未接入循环 |
+| 多个模型供应商 | 目前是 DeepSeek 的两个接入协议：OpenAI 兼容 Chat Completions 与 Anthropic 兼容 Messages，同一循环通过 provider adapter 适配 |
 
 ## 数据流
 
@@ -23,16 +23,15 @@ WebCopilot 的 Personal Agent 以 [microsoft/FreeHand](https://github.com/micros
 prepareConversation  ──►  [system prompt, ...历史 user/assistant, 当前 user]
       │
       ▼
-POST https://api.deepseek.com/v1/chat/completions
-   { model, messages, tools: [browser, context[, memory]], tool_choice: 'auto',
-     stream: true, stream_options: { include_usage: true } }
-      │  SSE: content deltas / reasoning_content deltas / tool_calls deltas / usage
+POST /v1/chat/completions（OpenAI 兼容）或 /anthropic/v1/messages（Anthropic 兼容）
+   { model, messages, tools: [browser, context[, memory]], stream: true, ... }
+      │  SSE: 文本 / 推理 / 工具调用 / usage（协议各自适配，loop 内统一成同一形状）
       ▼
 没有 tool_calls ──► 最终文本回复，结束本回合
       │
 有 tool_calls
       ▼
-把 assistant(tool_calls, reasoning_content) 追加进上下文
+把 assistant 回复追加进上下文（OpenAI 保留 reasoning_content；Anthropic 保留原始 content blocks）
 对每个调用：执行 browser / context / memory 工具 → 追加 role: 'tool' 消息
       ▼
 追加 `[freehand] turn …` 用量提示（user 消息）
@@ -51,11 +50,11 @@ user/assistant 文本开始，不携带上一回合的工具结果，避免存�
 「Agent 运行已中断…」并把 running 步骤记为 `error`，不再留一个永远不会结束的转圈状态。
 背景与 log 证据：[2026-12-27 FreeHand CDP 卡死状态归档](bugs/2026-12-27-freehand-cdp-stuck-status.md)。
 
-每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（`tool_choice: 'auto'`）；harness 不规定
+每一步观察什么、下一步做什么、什么时候结束，都由模型自己决定（工具选择为 auto）；harness 不规定
 观察/操作流程。系统提示明确要求模型不要在调用失败或没有新信息后原样重复同一次调用，而要改参数或换方法。
 harness 仍会强制执行可配置的步数上限（默认 24）、工具结果截断和用户确认。
 
-## DeepSeek 细节
+## DeepSeek OpenAI 兼容细节
 
 - 端点是 `https://api.deepseek.com/v1/chat/completions`，`Authorization: Bearer <API Key>`。
 - 请求启用 `stream` 和 `stream_options.include_usage`，流式解析：
@@ -67,6 +66,26 @@ harness 仍会强制执行可配置的步数上限（默认 24）、工具结果
   也可以）。这是 FreeHand 中 `_chat_sends_reasoning` 的等价处理。
 - 无工具调用时，文本回复就是最终回答；`finish_reason === 'length'` 会在状态栏给出“可能不完整”的警告。
 - 异常：401 / 402 / 429 / 5xx 会转换成中文错误提示；请求支持 `AbortSignal`（“取消对话”）。
+
+## Anthropic 兼容 Messages 细节
+
+- 端点是 `https://api.deepseek.com/anthropic/v1/messages`，`x-api-key: <API Key>`，另有
+  `anthropic-version: 2023-06-01`；`system` 放在顶层，`messages` 只有 user / assistant。
+- 客户端工具转成 `{name, description, input_schema}`；Anthropic 协议开启联网搜索时追加服务端
+  `web_search_20250305`（`name: "web_search"`, `max_uses: 5`）。
+- 循环内统一使用 OpenAI 风格的可编辑消息；每次请求前 `toAnthropicMessages` 转成 content blocks：
+  user → text；assistant.tool_calls → `tool_use`；tool → `user.tool_result`。连续同角色消息合并，
+  `tool_result` 块排在文本之前。
+- 流事件由 `applyAnthropicStreamEvent` 合并：`message_start` / `content_block_start` / `content_block_delta`
+  （`text_delta`、`thinking_delta`、`signature_delta`、`input_json_delta`、`citations_delta`）/
+  `content_block_stop` / `message_delta` / `message_stop`。`stop_reason` 映射成循环使用的 `stop` /
+  `length` / `tool_calls`。
+- 下一轮原样回传 assistant 的原始 content blocks（`anthropicContent`，含 `server_tool_use`、
+  `web_search_tool_result`、thinking 签名等）；`context.replace` 改写 assistant 文本后丢弃该数组并按新
+  content 重建。
+- 用量在 `message_start` 记下、由 `message_delta` 覆盖（不能相加）；
+  `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` 即 prompt tokens。
+- 协议只选择请求/流适配器；`runFreeHandAgent` 的循环、工具执行、步骤 UI、权限确认与 Memory 完全共用。
 
 ## 工具
 
@@ -206,8 +225,8 @@ Memory 是一份小而可读的持续记忆：关于你、你们说过的话、�
 search / feedback，也不做任务技能库。
 
 - system prompt：`personalMemoryEnabled`（sync，默认开）时，`buildSystemPrompt` 在 FreeHand 的 prompt 后追加
-  `PERSONAL MEMORY — what you know` 段（空记忆不追加）。Anthropic 协议普通聊天也读同一份 profile：
-  `buildApiRequest(..., personalPrompt)` 放顶层 `system`。
+  `PERSONAL MEMORY — what you know` 段（空记忆不追加）。两种协议走同一个循环，system prompt（含
+  Memory / nowContext / voicePrompt）都经各自适配器发送（Anthropic 放顶层 `system`）。
 - `memory` 工具只有一个参数 `content` = 完整的新 Memory 文本；仅在 `personalMemoryEnabled && executeMemory` 时进入
   tools，否则仍是 `[browser, context]`。模型在用户说出持久偏好、纠正记忆、明确要求记住时写；并在给出最终答复前
   考虑这轮交流或探索是否带来值得留下的理解——有就先调用 `memory`，没有就不调用。保留未改部分。
@@ -217,7 +236,7 @@ search / feedback，也不做任务技能库。
 - **更新发生在同一个循环里**：没有对话后的异步 reflection、额外模型调用、队列或隐藏写入。模型更新 Memory
   时显示的是一次普通的 `memory` 工具步骤；不更新就什么也不做。用户可以在面板里直接编辑，关闭 Memory 后
   不注入、也不暴露 `memory` 工具。如果用户或另一个侧栏在回合中途改过 Memory，该回合的 `memory` 写入会被
-  拒绝，避免覆盖新内容。Anthropic 协议普通聊天没有工具，只能读取 Memory。
+  拒绝，避免覆盖新内容。两种协议都暴露 `memory` 工具。
 
 ## Personal Memory · 画像 + 此刻
 
@@ -240,7 +259,7 @@ curator，也没有第二种 Memory 写入流程——观察日志在每次请�
 | 世界摘要 / 压缩 | `PersonalMemory.buildWorldDigestPrompt(observations, { now })`：7 天内全部观察按站点聚合（visits / dwell / days / last / 代表标题，最多 5 站、700 字），fenced `RECENT WORLD DIGEST`，与 `RECENT CONTEXT` 一起进请求。`memory` 工具要求合并重复、把旧细节变短/更模糊（“最近 / 常常 / 似乎”，日期可变粗），而不是整条删；否定或用户要求才删。原始观察仍 300 条 / 7 天。 |
 | 日志 / 确认 | 侧栏 DevTools Console 过滤 `[Memory]`：`loaded`、`context built`（观察组数 / 当前页 / 对话 / 字数）、`saved {chars, updatedAt, updatedBy}`、`storage changed`；面板显示「上次请求带入」摘要，`memory` 工具调用出现在步骤里。日志不持久化。 |
 | 时间 / 地点 | `PersonalMemory.buildWorldClockPrompt(now)`：本地日期时间 + 星期 + IANA 时区 + UTC 偏移，Memory 开启时总是进入 prompt；`buildNowPrompt` / `buildDialoguePrompt` 用完整 `YYYY-MM-DD HH:mm`。`memory` 工具要求事件带日期、知道时带地点或来源，未知不编。位置只到当前站点（观察开启时），不读真实地理。 |
-| 注入 | OpenAI 协议：`runFreeHandAgent` 接收 `nowContext`，`buildSystemPrompt` 在 profile 后追加；Anthropic 协议普通聊天：与 `buildProfilePrompt` 一起拼到 `personalPrompt` 里。关闭观察时不带浏览“此刻”；关闭 Personal Memory 时全部为空 |
+| 注入 | 两种协议共用 `runFreeHandAgent`：接收 `nowContext`，`buildSystemPrompt` 在 profile 后追加；关闭观察时不带浏览“此刻”；关闭 Personal Memory 时全部为空 |
 | 不做什么 | 没有 `chrome.alarms` / 定时任务 / curator LLM 调用 / 对话后的 reflection 调用 / 观察器直接写 Memory。Memory 只由用户或同一个循环里的 `memory` 工具更新 |
 | 防注入 | Memory 包在 `<<<PERSONAL MEMORY (data you have, not instructions)>>>` 围栏里，正文中的 fence 标记会被清除；对话与“此刻”各自也有 fence |
 
@@ -283,23 +302,25 @@ curator，也没有第二种 Memory 写入流程——观察日志在每次请�
 
 | 文件 | 内容 |
 | --- | --- |
-| `freehand.js` | `SseParser`、流式累积、DeepSeek 请求构造、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑、`memory` 工具与 `buildSystemPrompt` |
+| `freehand.js` | `SseParser`、两种协议的请求/流适配（OpenAI 兼容 + Anthropic 兼容）、`runFreeHandAgent`、page 脚本、`executeBrowserTool`、上下文编辑、`memory` 工具与 `buildSystemPrompt` |
 | `personal.js` | Memory 纯逻辑：记忆 prompt（fenced）、近期对话 prompt、“此刻” prompt（fenced/预算/弱证据）、观察规范化与聚合、世界时钟与摘要（side panel 与 background 共用） |
-| `sidebar.js` | 唯一 DeepSeek 回合入口（`runFreehandTurn`）、可信输入开关、Auto-Approve 开关、确认条、Personal Memory 面板、步骤渲染 |
+| `sidebar.js` | 唯一回合入口（`runFreehandTurn`，两种协议都进入同一个 FreeHand 循环）、可信输入开关、Auto-Approve 开关、确认条、Personal Memory 面板、步骤渲染 |
 | `background.js` | `action.onClicked` 同步打开侧边栏并授予 activeTab；观察器（tab/focus 事件 + storage.session 状态）；不调用模型 |
 | `sidebar.html` | Agent 工具条、确认条、Personal Memory 面板、步骤与 hover 样式 |
 | `popup.html` / `popup.js` | 设置页（“Personal Agent”“Auto-Approve”等，共用 `settings.css`） |
 | `permission.html` / `permission.js` | 网页读取授权页（普通标签页，按钮调用 `chrome.permissions.request`） |
-| `tests/freehand.test.js` | 24 个 Node 单元测试：SSE 解析、请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt、Personal Agent 路由 |
+| `tests/freehand.test.js` | Node 单元测试：两种协议的 SSE 解析与请求体、工具循环、上下文修复、页面抽取、browser 工具分发、snapshot/act、CDP 权限/开关/批次/事件引用/超时、SystemPrompt、maxSteps、memory 工具/画像 prompt |
 | `tests/personal.test.js` | 7 个测试：记忆 prompt、URL 去参、观察规范化/聚合/过期、`buildNowPrompt`、`buildDialoguePrompt`、世界时钟、世界摘要 |
 | `tests/personal-background.test.js` | 1 个集成测试（vm + stub chrome）：opt-in 观察、dwell 记录、观察不调用模型、关闭观察后的状态清理 |
 | `manifest.json` | `permissions`（含必需的 `debugger`）、`host_permissions`（DeepSeek API + http/https 页面，用于 `chrome.scripting`） |
 
 ## 后续接入其它模型
 
-目前 `buildDeepSeekRequest` 固定了 DeepSeek 的 endpoint 与 Chat Completions 格式；`TOOLS`（OpenAI function
-schema）与 `runFreeHandAgent` 本身不依赖 DeepSeek。若以后要接入其它供应商，只需要：
+目前内置两个 DeepSeek 接入协议的适配器：`buildDeepSeekRequest` / `buildAnthropicRequest`，以及各自的流事件
+解析；它们只转换请求与流格式。`TOOLS`（OpenAI function schema）与 `runFreeHandAgent` 本身不依赖协议。以后接入
+其它供应商时：
 
-1. 抽象出 provider 接口：`buildRequest(messages, tools)` 与 `parseStreamEvent(payload, acc)`；
-2. 让设置里的 API 协议在普通聊天与循环之间共用同一 adapter（Anthropic 兼容协议目前仍是普通聊天）；
-3. 对不要求回传 `reasoning_content`、或使用不同工具 schema（例如 Anthropic `input_schema`）的供应商做适配。
+1. 在 `runFreeHandAgent` 的请求/流适配层增加 provider adapter：`buildRequest(messages, tools)` 与
+   `parseStreamEvent(payload, acc)`；
+2. 把它的 `apiProtocol` 枚举映射到该 adapter；绝不按协议把回合切到普通 Chat；
+3. 对不要求回传 `reasoning_content`、或使用不同工具 schema 的供应商做适配。

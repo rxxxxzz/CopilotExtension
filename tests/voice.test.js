@@ -45,6 +45,10 @@ function fakeRecognitionFactory() {
       if (this.onstart) this.onstart();
     }
 
+    emitSpeechStart() {
+      if (this.onspeechstart) this.onspeechstart();
+    }
+
     emitResult(results) {
       if (this.onresult) this.onresult({ results });
     }
@@ -213,11 +217,13 @@ test('controller configures recognition and moves through start â†’ listening â†
   const states = [];
   const transcripts = [];
   const errors = [];
+  let speechStarts = 0;
   const controller = Voice.createController({
     RecognitionCtor: FakeRecognition,
     lang: 'zh-CN',
     onStateChange: (state, previous) => states.push([previous, state]),
     onTranscript: (value) => transcripts.push(value),
+    onSpeechStart: () => speechStarts++,
     onError: (error) => errors.push(error)
   });
 
@@ -237,6 +243,9 @@ test('controller configures recognition and moves through start â†’ listening â†
 
   rec.emitStart();
   assert.equal(controller.getState(), 'listening');
+  assert.equal(rec.onspeechstart instanceof Function, true);
+  rec.emitSpeechStart();
+  assert.equal(speechStarts, 1);
   rec.emitResult(makeResults([{ transcript: 'hello', isFinal: true }]));
   assert.deepEqual(transcripts[0], { finalText: 'hello', interimText: '', text: 'hello' });
   rec.emitResult(makeResults([

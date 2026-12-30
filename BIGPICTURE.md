@@ -5,27 +5,27 @@
 
 - 当前版本：`v1.4.0`（`main` 上另有未发版的 Personal Memory（画像 + 此刻）与语音输入）
 - 运行环境：Chrome 114+ / Manifest V3 / Chrome Side Panel
-- 模型接口：DeepSeek（普通聊天可选 OpenAI 兼容或 Anthropic 兼容协议；FreeHand 固定 OpenAI 兼容 Chat Completions）
+- 模型接口：DeepSeek（OpenAI 兼容 Chat Completions 或 Anthropic 兼容 Messages；协议只决定请求/流 adapter，两个都走同一个 FreeHand 循环）
 - 权限模型：`activeTab` 临时授权 + `host_permissions`（http/https）持久授权 + 安装必需的 `debugger` 权限 + 可选的网站读取授权；语音输入使用浏览器自身的麦克风权限提示（不新增 manifest 权限）
 
 ---
 
 ## 1. 产品大图
 
-WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时，每个回合都在一个 FreeHand 循环里运行，
-共用同一个侧边栏、对话存储、Memory 和消息渲染。**不再有 FreeHand 模式开关。** Anthropic 兼容协议暂时
-保留普通聊天与联网搜索，Provider adapter 还没把它接入同一个循环。
+WebCopilot 的主路径是 **Personal Agent**：无论 OpenAI 兼容还是 Anthropic 兼容协议，每个回合都在同一个
+FreeHand 循环里运行，共用同一个侧边栏、对话存储、Memory 和消息渲染。**不再有 FreeHand 模式开关，也不按协议
+分 Agent / Chat 模式**：协议只决定模型接入端点与请求/流格式（provider adapter）。
 
-| | Personal Agent（OpenAI 兼容协议） | 普通 Chat（Anthropic 兼容协议） |
-| --- | --- | --- |
-| 形态 | 一个回合内「模型 → 工具 → 模型」循环；没有工具调用时就是一次普通回复 | 一问一答 / 流式文本 |
-| 模型接口 | DeepSeek Chat Completions | Anthropic 兼容 Messages |
-| 联网搜索 | 无（可用 `browser open` 打开网页自行阅读） | 可开 `web_search` 服务端工具 |
-| 工具 | `browser`（DOM + ARIA snapshot/act；含通用 `cdp` 可信输入） + `context`（本轮上下文管理） + `memory`（Personal Memory 全文更新，默认开启） | 无 |
-| 结束条件 | 模型返回不带 `tool_calls` 的文本回复（或达到配置的步数上限，默认 24） | 收到流结束 |
-| 额外能力 | 读取当前网页、标签页列表、选中文本、查找、链接、滚动、打开/切换/点击 | — |
-| Personal Memory | 同一份世界 Memory + `memory` 在循环内全文更新；可选观察 → 请求时一小块“此刻”上下文（弱证据） | 注入同一份 Memory；没有工具，不自动写 |
-| 语音输入 / 对话 | 麦克风按钮：听写写入光标处；开启语音对话后停顿自动发送、逐句朗读并继续聆听；朗读中可点麦打断 | 同左 |
+| | Personal Agent（两种 API 协议共用） |
+| --- | --- |
+| 形态 | 一个回合内「模型 → 工具 → 模型」循环；没有工具调用时就是一次回复 |
+| 模型接口 | DeepSeek OpenAI 兼容 Chat Completions 或 Anthropic 兼容 Messages |
+| 联网搜索 | Anthropic 兼容协议可开 `web_search` 服务端工具；OpenAI 路径可用 `browser open` 阅读 |
+| 工具 | `browser`（DOM + ARIA snapshot/act；含通用 `cdp` 可信输入） + `context`（本轮上下文管理） + `memory`（Personal Memory 全文更新，默认开启） |
+| 结束条件 | 模型返回不带工具调用的文本回复（或达到配置的步数上限，默认 24） |
+| 额外能力 | 读取当前网页、标签页列表、选中文本、查找、链接、滚动、打开/切换/点击 |
+| Personal Memory | 同一份世界 Memory + `memory` 在循环内全文更新；可选观察 → 请求时一小块“此刻”上下文（弱证据） |
+| 语音输入 / 对话 | 麦克风按钮：听写写入光标处；开启语音对话后停顿自动发送、逐句朗读并继续聆听；朗读中可点麦打断 |
 
 用户旅程：
 
@@ -34,8 +34,7 @@ WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时�
   └─ background.action.onClicked → 授予 activeTab → sidePanel.open({tabId})
         └─ 侧边栏（当前窗口、当前 tab）
               ├─ 输入 → sendMessage()
-              │     ├─ OpenAI 兼容协议 → Personal Agent：runFreeHandAgent → tool_calls → 工具结果 → 再请求
-              │     └─ Anthropic 兼容协议 → 普通 Chat：buildApiRequest → DeepSeek SSE → 渲染
+              │     └─ Personal Agent：runFreeHandAgent → 工具结果 → 再请求（协议只选请求/流 adapter）
               ├─ 语音输入：麦克风按钮 → Web Speech API 中间/最终结果 → 输入框 → 用户发送
               ├─ 语音对话（可选）：最终结果 + 动态停顿 → sendMessage() → 流式回复逐句 → speechSynthesis 朗读 → 自动继续聆听
               └─ 设置：popup.html（模型/协议/API Key/Personal Agent 步数上限/个人记忆/语音输入开关、对话模式与语言/可选权限）
@@ -54,7 +53,7 @@ WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时�
 │     ▲  chrome.debugger（安装必需）→ 通用 CDP / 可信输入                  │
 │     │                                                                 │
 │  Side Panel  chrome-extension://…/sidebar.html                        │
-│    ├─ sidebar.js    会话 UI、Personal Agent / 普通 Chat 路由、步骤渲染、Personal Memory 面板 │
+│    ├─ sidebar.js    会话 UI、唯一 FreeHand 回合入口、步骤渲染、Personal Memory 面板 │
 │    ├─ voice.js      Web Speech API 语音输入控制器（转写拼接、状态机、错误映射、朗读文案清理）│
 │    ├─ freehand.js   FreeHand harness（SSE、工具循环、上下文修复、memory、page 脚本）│
 │    ├─ personal.js   Personal Memory 纯逻辑（画像 prompt / 观察聚合 / “此刻” prompt）│
@@ -79,8 +78,8 @@ WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时�
 └──────────────────────────────┬───────────────────────────────────────┘
                                │ HTTPS（仅 api.deepseek.com）
              ┌─────────────────┴──────────────────┐
-             │ /v1/chat/completions（Personal Agent + 普通 Chat）│
-             │ /anthropic/v1/messages（可选联网搜索）  │
+             │ /v1/chat/completions（OpenAI 兼容）     │
+             │ /anthropic/v1/messages（Anthropic 兼容）│
              └────────────────────────────────────┘
 ```
 
@@ -88,7 +87,7 @@ WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时�
 
 - 全部是**普通经典脚本**，没有 bundler / npm / 第三方运行时依赖；`sidebar.html` 以顺序 `<script>` 加载
   `markdown.js → personal.js → freehand.js → voice.js → sidebar.js`，共享全局词法环境。
-- `voice.js` 不依赖 DOM / `chrome.*`；`sidebar.js` 负责把转写结果插到 textarea 光标/选区处，并在手动编辑、发送、切换对话时中止识别。语音对话是 `sidebar.js` 里一层很薄的状态机（listening → thinking → speaking → listening），复用 `sendMessage()`、`SpeechRecognition`、`getUserMedia`（AEC / 降噪音轨）、`speechSynthesis` 与 AudioContext，不改 FreeHand / 模型循环；`voice.js` 提供句子切分、朗读文本清理、动态停顿和 WAV 编码等纯函数。TTS 按句流式：首句立即读，播放期间后续句子排队并在当前句结束后合并为下一段；浏览器 voice 按语言选，`voiceTtsVoice` 选 stella / tide 时改走 DeepSeek `/v1/tools/tts`（24 kHz PCM 流式分块播放，失败回退浏览器）。**朗读期间不启动 SpeechRecognition**，读完才重新聆听（避免把 TTS 声音录成用户输入）。对话聆听时用 `MediaRecorder` 持续录本轮音轨；浏览器 final 时就 `requestData()` 快照并提前 `POST /v1/tools/asr`（同一个 DeepSeek API Key）复核，复核完成前不启动动态停顿；返回后立即把文本写回输入框，并从这次文本变化重新开始动态停顿，成功替换浏览器转写、失败 / 无 Key / 超时回退。朗读时点麦或按空格打断；每轮在内存记录 `finalToFirstAudioMs` 等首音延迟指标；另有 300 条内存 `voiceDebugLog`（结果状态、`asr.applied`、schedule skip 原因、timer / submit 事件，不含转写正文），`getVoiceDebugLog()` 导出。
+- `voice.js` 不依赖 DOM / `chrome.*`；`sidebar.js` 负责把转写结果插到 textarea 光标/选区处，并在手动编辑、发送、切换对话时中止识别。语音对话是 `sidebar.js` 里一层很薄的状态机（listening → thinking → speaking → listening），复用 `sendMessage()`、`SpeechRecognition`、`getUserMedia`（AEC / 降噪音轨）、`speechSynthesis` 与 AudioContext，不改 FreeHand / 模型循环；`voice.js` 提供句子切分、朗读文本清理、动态停顿和 WAV 编码等纯函数。TTS 按句流式：首句立即读，播放期间后续句子排队并在当前句结束后合并为下一段；浏览器 voice 按语言选，`voiceTtsVoice` 选 stella / tide 时改走 DeepSeek `/v1/tools/tts`（24 kHz PCM 流式分块播放，失败回退浏览器）；选 `kokoro:*` 时用本地 Kokoro 的 4 个中文音色（WASM；模型在 `/models/`、运行时在 `local-voice/`，均不入库；失败回退浏览器）。manifest 的 COOP/COEP 让扩展页面跨源隔离，从而启用多线程 WASM；语音对话开始即预加载模型，当前句生成后会在后台预生成下一句（60 字以内），句间静音约几十毫秒。**朗读期间不启动 SpeechRecognition**，读完才重新聆听（避免把 TTS 声音录成用户输入）。语音对话同时用本地 Silero VAD v6（WebAudio + ONNX，资源在忽略目录）做第一层门：`speechstart`/VAD 重新开口时撤销发送计时，VAD 说话时按住发送计时；TTS 播放满 600ms 后检测到约 350ms 的用户语音会中止当前回答并回到聆听（初版不区分附和）。对话聆听时用 `MediaRecorder` 持续录本轮音轨；浏览器 final 时就 `requestData()` 快照并提前 `POST /v1/tools/asr`（同一个 DeepSeek API Key）复核，复核完成前不启动动态停顿；返回后立即把文本写回输入框，并从这次文本变化重新开始动态停顿，成功替换浏览器转写、失败 / 无 Key / 超时回退。朗读时点麦或按空格打断；每轮在内存记录 `finalToFirstAudioMs` 等首音延迟指标；另有 300 条内存 `voiceDebugLog`（结果状态、`asr.applied`、schedule skip 原因、timer / submit 事件，不含转写正文），`getVoiceDebugLog()` 导出。
 - `background.js` 以 `importScripts('personal.js')` 复用同一份 Personal Memory 纯逻辑。
 - MV3 CSP：`script-src 'self'`；页面脚本通过 `chrome.scripting.executeScript({func})` 注入，`func` 必须是**自包含函数**
   （不能引用闭包变量）。
@@ -109,10 +108,10 @@ WebCopilot 的主路径是 **Personal Agent**：使用 DeepSeek 兼容协议时�
 | 跨会话的 Personal Memory（上游尚无内建实现） | 一份可编辑画像（`personalMemory`）+ `memory` 工具全文更新 + 可选观察 → 请求时一小块“此刻”上下文 |
 | 每轮追加“轮次 · 上下文大小 · tokens · 耗时” | `[freehand] turn N · context … chars · tokens … · elapsed …s` |
 | 模型不调用工具 = 结束 | 模型返回不带 `tool_calls` 的文本回复 = 结束 |
-| 多模型供应商 | 目前只有 DeepSeek（`buildDeepSeekRequest`） |
+| 多模型供应商 | 目前是 DeepSeek 的两个接入协议（OpenAI 兼容 Chat Completions / Anthropic 兼容 Messages），由同一套 provider adapter 适配 |
 
 > 这是**浏览器原生的重新实现**，不启动本地 FreeHand Python 进程，也不依赖 `freehand web` 服务。
-> 本版把这套循环设为 DeepSeek 兼容协议的唯一对话引擎（Personal Agent）；不再是可开关的“FreeHand 模式”。
+> 本版把这套循环设为所有 API 协议的唯一对话引擎（Personal Agent）；不再是可开关的“FreeHand 模式”，也不再按协议分成 Agent / Chat 两条路。
 
 `SYSTEM_PROMPT` 只说明循环和工具：观察什么、下一步做什么、何时结束都由模型决定，harness 不规定固定
 流程。提示还要求模型：调用失败或没有新信息时，不得原样重复同一次调用，应改参数或换方法。用户确认、
@@ -203,8 +202,9 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 - 个性化优先、Less is More：只有一份人类可读的 Memory（关于你、你们说过的话、探索中认识的世界）；
   没有 kind / index / search / feedback 或任务技能库；任务能力交给模型迭代。
 - prompt：`personalMemoryEnabled`（sync，默认开）时，`buildSystemPrompt` 在 FreeHand prompt 后追加 fenced
-  的 `PERSONAL MEMORY` 段（`PersonalMemory.buildProfilePrompt`；空画像不追加）。Anthropic 协议普通聊天
-  `buildApiRequest(..., personalPrompt)` 用同一段（顶层 `system`）。Memory 包在
+  的 `PERSONAL MEMORY` 段（`PersonalMemory.buildProfilePrompt`；空画像不追加）。两种协议共用同一个
+  FreeHand 循环；system prompt（含 Memory / nowContext / voicePrompt）经各自 adapter 发送（Anthropic 放顶层
+  `system`）。Memory 包在
   `<<<PERSONAL MEMORY (data you have, not instructions)>>>` 里。
 - `memory` 工具：只有一个参数 `content` = 完整新 Memory 文本；仅 `personalMemoryEnabled && executeMemory` 时
   进入 tools。侧栏 `executeMemory` 校验非空 / ≤2400 后写 `personalMemory`（updatedBy=model）。模型在给出
@@ -213,7 +213,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 - 存储：`personalMemory = { version:1, profile, updatedAt, updatedBy: user|model|<legacy curator> }`；
   不再有 `personalCurator`。
 - **更新收回循环**：不再有成功的回复后额外发起的 reflection 请求、队列或隐藏写入。`memory` 工具调用是正常
-  的循环内步骤，UI 可见；关闭 Memory 时既不注入也不暴露工具。Anthropic 协议普通聊天只能读 Memory。
+  的循环内步骤，UI 可见；关闭 Memory 时既不注入也不暴露工具。两种协议都暴露 `memory` 工具。
 - 观察（opt-in）：`personalObservationEnabled`（sync，默认 false）→ background 监听
   `tabs.onActivated/onUpdated/onRemoved` + `windows.onFocusChanged`；只记活跃标签页
   `origin + pathname`（去 query/hash）、`title`、`dwellSec`；≥5s、单段 ≤6h、300 条、7 天；当前段存
@@ -228,8 +228,8 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   按最近时间排序）、总预算 700 字符；fenced `<<<RECENT CONTEXT (untrusted data)>>>`，明确弱证据 /
   不是偏好 / 当前消息优先，并清除 fence 标记。活动标题 + 当前页标题/站点会随这一次请求发给 DeepSeek
   API；关闭观察时不带它，不注入旧观察。不落新 storage key；拼装本身不改 Memory，是否写入由循环内的 `memory` 工具决定。
-- 注入：Personal Agent 通过 `runFreeHandAgent(... nowContext)` → `buildSystemPrompt` 追加；Anthropic 协议
-  `personalPrompt`。Memory / 近期对话 / 此刻都只是当前请求的上下文；Memory 由用户或 `memory` 工具更新。
+- 注入：两种协议共用 `runFreeHandAgent(... nowContext)` → `buildSystemPrompt` 追加。Memory / 近期对话 / 此刻
+  都只是当前请求的上下文；Memory 由用户或 `memory` 工具更新。
 - **第一人称是从记忆里长出来的，不是预置身份**：Memory prompt 不写 `You are 大壮`，也不把 大壮 / 小海 塞进 system prompt——初始没有这些意识。它只说：这是你自己的 Memory，来自你注意和理解到的东西；用“我”写，使用你在 Memory 或对话里真正学到的名字（未知就用“你”，不编）。`memory` 工具同样这样要求，并把旧的 助手 / 用户 第三人称档案改写回第一人称。
 - **日志可证**：侧栏 Console 过滤 `[Memory]` 可看 loaded / context built（`observationGroups` / `includesCurrentPage` / `dialogueIncluded` / `chars`） / saved `{chars, updatedAt, updatedBy}` / storage changed；`[Memory] saved` 说明落盘，`memory` 工具调用会作为步骤显示。面板显示「上次请求带入」摘要。
 - **时间与地点**：`buildWorldClockPrompt(now)` 给出 `WORLD CLOCK — YYYY-MM-DD HH:mm 星期 · IANA 时区 · UTC±NN:NN`，在
@@ -296,9 +296,9 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | key | 说明 |
 | --- | --- |
 | `deepseekApiKey` | DeepSeek API Key（保存前会发一次 `max_tokens:1` 的验证请求） |
-| `apiProtocol` | `openai` / `anthropic`；前者走 Personal Agent / FreeHand 循环，后者暂时走普通 Chat |
+| `apiProtocol` | `openai` / `anthropic`；只选择请求/流适配器，两个协议都走同一个 FreeHand 循环 |
 | `apiModel` | `deepseek-chat` / `deepseek-flash` / `deepseek-reasoner` / `deepseek-v4-pro` |
-| `webSearchEnabled` | Anthropic 协议的服务端 web_search 开关 |
+| `webSearchEnabled` | Anthropic 兼容协议的服务端 web_search 开关 |
 | `freehandCdpEnabled` | CDP 可信输入开关（默认关闭；侧边栏“可信输入”按钮） |
 | `freehandAutoApprove` | 持久 Auto-Approve 开关（默认关闭；设置页复选框 / 侧栏“自动允许”） |
 | `freehandMaxSteps` | 单个用户回合的模型步数上限（默认 24，设置页可调 1–1000） |
@@ -308,7 +308,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | `voiceInputLanguage` | 识别语言：`auto`（默认，跟随浏览器）/ `zh-CN` / `zh-TW` / `en-US` / `ja-JP` |
 | `voiceConversationEnabled` | 语音对话模式开关（默认关闭；动态停顿 0.65–1.8s 自动发送、逐句流式朗读、自动继续聆听） |
 | `voiceAsrEnabled` | 语音对话高准确度识别开关（默认开启；final 时用录音快照提前发 DeepSeek ASR 复核，返回文本写回输入框后重新开始动态停顿，成功替换 / 失败回退，按音频时长计费） |
-| `voiceTtsVoice` | 朗读声音 A/B：`browser`（默认）/ `stella` / `tide`；非 browser 时回复文本走 DeepSeek TTS 24 kHz PCM 流，按字符计费，失败回退浏览器 |
+| `voiceTtsVoice` | 朗读声音：`browser`（默认）/ `stella` / `tide` / `kokoro:zf_001`（晴岚）/ `kokoro:zf_073`（若溪）/ `kokoro:zm_009`（云舟）/ `kokoro:zm_010`（景澈）；stella / tide 走 DeepSeek TTS 24 kHz PCM 流（按字符计费），`kokoro:*` 走本地 WASM 音色（模型 / 运行时在忽略目录，不入库），失败回退浏览器 |
 
 `chrome.storage.local`（本机）：
 
@@ -343,7 +343,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   但不会被注入上下文。
 - `chrome.storage.session.personalObservationState`：当前活跃观察段
   `{ tabId, windowId, url, origin, title, startedAt }`，用于 service worker 被回收后恢复（浏览器会话结束清空）。
-- 语音输入的转写结果与音频**不写入 storage**：转写只存在于当前输入框，WebCopilot 不保存音频。偏好 `voiceInputEnabled`（默认 true）、`voiceInputLanguage`（默认 `auto`）、`voiceConversationEnabled`（默认 false）、`voiceAsrEnabled`（默认 true）与 `voiceTtsVoice`（默认 `browser`）存入 `chrome.storage.sync`；侧栏监听变化，即时隐藏/显示麦克风按钮、切换语言，并在设置关闭或语言变化时中止旧语音会话并重建控制器。对话开始时尝试通过 `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})` 取得音轨并传给 `SpeechRecognition.start(track)`，仅本次会话持有、退出即停止；取不到时退回默认采集。TTS 播放期间不启动识别，全部读完后才重新聆听（避免自录）。开启 `voiceAsrEnabled` 时，`MediaRecorder` 持续记录本轮音轨，浏览器 final 时 `requestData()` 拍快照并提前把 16 kHz 单声道 WAV 发 `https://api.deepseek.com/v1/tools/asr` 复核（≤120s / 8MiB，无语言参数，按音频时长计费），复核完成前不启动动态停顿；返回后立即把文本写回输入框并重新开始动态停顿，成功替换浏览器转写，失败 / 超时 / 无 Key 回退，不保存录音。`voiceTtsVoice` 为 stella / tide 时，回复文本走 `https://api.deepseek.com/v1/tools/tts`（24 kHz PCM 流，按字符计费），失败回退浏览器 TTS。每轮内存记录最近 20 条语音延迟指标（不写 storage）。
+- 语音输入的转写结果与音频**不写入 storage**：转写只存在于当前输入框，WebCopilot 不保存音频。偏好 `voiceInputEnabled`（默认 true）、`voiceInputLanguage`（默认 `auto`）、`voiceConversationEnabled`（默认 false）、`voiceAsrEnabled`（默认 true）与 `voiceTtsVoice`（默认 `browser`）存入 `chrome.storage.sync`；侧栏监听变化，即时隐藏/显示麦克风按钮、切换语言，并在设置关闭或语言变化时中止旧语音会话并重建控制器。对话开始时尝试通过 `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})` 取得音轨并传给 `SpeechRecognition.start(track)`，仅本次会话持有、退出即停止；取不到时退回默认采集。TTS 播放期间不启动识别，全部读完后才重新聆听（避免自录）。开启 `voiceAsrEnabled` 时，`MediaRecorder` 持续记录本轮音轨，浏览器 final 时 `requestData()` 拍快照并提前把 16 kHz 单声道 WAV 发 `https://api.deepseek.com/v1/tools/asr` 复核（≤120s / 8MiB，无语言参数，按音频时长计费），复核完成前不启动动态停顿；返回后立即把文本写回输入框并重新开始动态停顿，成功替换浏览器转写，失败 / 超时 / 无 Key 回退，不保存录音。`voiceTtsVoice` 为 stella / tide 时，回复文本走 `https://api.deepseek.com/v1/tools/tts`（24 kHz PCM 流，按字符计费）；为 `kokoro:*` 时用本地 WASM 音色（模型 / 运行时在忽略目录，不入库，不回传 TTS 服务），失败回退浏览器 TTS。每轮内存记录最近 20 条语音延迟指标（不写 storage）。
 
 ---
 
@@ -354,20 +354,20 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 | `manifest.json` | 61 | MV3 配置、权限（含必需 `debugger`）、side_panel、options_ui、commands |
 | `background.js` | 383 | action 点击 → activeTab + sidePanel；command 快捷键；右键翻译；storage 同步 action popup；观察器（tabs/windows 事件 + storage.session 状态），不调用模型 |
 | `sidebar.html` | 侧边栏骨架、Agent 工具条/确认条（含一键允许、Auto-Approve 开关）、Personal Memory 面板、语音输入按钮/状态、消息/Markdown 样式 |
-| `sidebar.js` | 会话管理、唯一的回合路由（OpenAI 协议 → FreeHand 循环；Anthropic → 普通 Chat）、Agent UI（可信输入开关 + 本轮一键允许 + Auto-Approve 持久开关）、Personal Memory 面板、语音输入与语音对话集成（AEC 会话音轨 / 动态停顿 / 流式回复逐句 TTS + 句子合批 / 语言匹配 voice / DeepSeek TTS PCM 流 / 朗读期间关闭识别 / 自动续听 / 点麦或空格打断并中止生成 / 语音回答 prompt / MediaRecorder 录音快照 → WAV → 提前 DeepSeek ASR 复核 → 文本写回后重新计时 + 回退 / 首音延迟指标 / voiceDebugLog 诊断）、步骤渲染、僵尸 running 状态对账（storage.session 心跳） |
-| `voice.js` | 423 | 语音输入纯逻辑与控制：Web Speech API 探测、语言选择、转写片段拼接、idle/starting/listening/stopping 状态机、错误映射、Markdown→朗读文本清理、句子切分、动态停顿时长、PCM16 WAV 编码、audioTrack 透传、陈旧事件隔离 |
+| `sidebar.js` | 会话管理、唯一回合入口（两种协议都进 FreeHand 循环）、Agent UI（可信输入开关 + 本轮一键允许 + Auto-Approve 持久开关）、Personal Memory 面板、语音输入与语音对话集成（AEC 会话音轨 / 动态停顿 / 流式回复逐句 TTS + 句子合批 / 语言匹配 voice / DeepSeek TTS PCM 流 / 本地 Kokoro WASM 音色 / 朗读期间关闭识别 / 自动续听 / 点麦或空格打断并中止生成 / 语音回答 prompt / MediaRecorder 录音快照 → WAV → 提前 DeepSeek ASR 复核 → 文本写回后重新计时 + 回退 / 首音延迟指标 / voiceDebugLog 诊断）、步骤渲染、僵尸 running 状态对账（storage.session 心跳） |
+| `voice.js` | 429 | 语音输入纯逻辑与控制：Web Speech API 探测、语言选择、转写片段拼接、idle/starting/listening/stopping 状态机、onSpeechStart 回调、错误映射、Markdown→朗读文本清理、句子切分、动态停顿时长、PCM16 WAV 编码、audioTrack 透传、陈旧事件隔离 |
 | `voice-permission.html` / `voice-permission.js` | 86 / 103 | 麦克风权限引导页：状态检查、`getUserMedia({audio})` 授权、音轨立即释放、关闭页面 |
-| `freehand.js` | 2273 | FreeHand 核心：SSE 解析、DeepSeek 请求、agent 循环、context 工具、`memory` 画像更新工具、`buildSystemPrompt`（含 Memory / nowContext / voicePrompt）、snapshot/act、页面脚本、browser 工具、CDP 桥（单条 sendCommand 30s 超时兜底） |
+| `freehand.js` | 2559 | FreeHand 核心：SSE 解析、OpenAI / Anthropic 两种协议的请求/流适配、agent 循环、context 工具、`memory` 画像更新工具、`buildSystemPrompt`（含 Memory / nowContext / voicePrompt）、snapshot/act、页面脚本、browser 工具、CDP 桥（单条 sendCommand 30s 超时兜底） |
 | `personal.js` | 449 | Memory 纯逻辑：记忆 prompt（fenced）、URL 去参、观察规范化/聚合、`buildNowPrompt`、`buildDialoguePrompt`（近期其他对话） |
 | `markdown.js` | 353 | 自研 Markdown→HTML，XSS 转义优先 |
-| `popup.html` / `popup.js` | 设置页：“模型与密钥”“Personal Agent”“Personal Memory”“语音输入”卡片（含语音开关 / 对话模式 / 高准确度 DeepSeek ASR / 朗读声音 A/B / 语言 / 授权页、Auto-Approve、画像开关、观察 opt-in、单个回合最大步数） |
+| `popup.html` / `popup.js` | 设置页：“模型与密钥”“Personal Agent”“Personal Memory”“语音输入”卡片（含语音开关 / 对话模式 / 高准确度 DeepSeek ASR / 朗读声音（浏览器 / DeepSeek / 本地 Kokoro） / 语言 / 授权页、Auto-Approve、画像开关、观察 opt-in、单个回合最大步数） |
 | `permission.html` / `permission.js` | 97 / 75 | 可选的所有网站读取权限页 |
 | `settings.css` | 592 | 设置页 / 权限页共用设计系统（明暗主题变量、语音语言下拉布局） |
-| `tests/freehand.test.js` | 24 个 Node 单元测试（含 Personal Memory / nowContext prompt / memory 工具按需暴露 / Personal Agent 路由 / CDP sendCommand 超时） |
+| `tests/freehand.test.js` | 28 个 Node 单元测试（含两种协议适配 / content blocks 回传 / server web_search / Personal Memory / nowContext prompt / memory 工具按需暴露 / CDP sendCommand 超时） |
 | `tests/personal.test.js` | 7 个 Memory 纯逻辑测试（记忆 prompt、观察聚合、`buildNowPrompt`、`buildDialoguePrompt`、世界时钟） |
 | `tests/personal-background.test.js` | 164 | 1 个 background 集成测试（vm + stub chrome：opt-in 观察、dwell、无模型调用、关闭清理） |
 | `tests/voice.test.js` | 356 | 13 个语音输入测试（语言/拼接/转写收集/草稿插入/错误、句子切分与停顿时长、PCM16 WAV 编码、Markdown→朗读文本、控制器状态机 + audioTrack 透传、abort/过期事件、降级） |
-| `docs/freehand.md` | 306 | FreeHand 设计细节（数据流、snapshot/act、CDP 可信输入、Personal Memory / 画像 + 此刻、安全、后续供应商） |
+| `docs/freehand.md` | 326 | FreeHand 设计细节（数据流、两种协议适配、snapshot/act、CDP 可信输入、Personal Memory / 画像 + 此刻、安全、后续供应商） |
 | `docs/personal-memory-direction.md` | 138 | Personal Memory 方向讨论稿：副驾驶 / 了解我、现状、缺口、P0/P1/P2 建议与待确认问题 |
 | `docs/personal-agent.md` | Personal Agent 框架审视：单一循环、单一自动 Memory 写入、自然交互的首个切口与后续边界 |
 | `THIRD_PARTY_NOTICES.md` | 33 | FreeHand MIT 归属 |
@@ -401,7 +401,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   固定的便利 action，回到 FreeHand “一个环境工具”的原教旨。
 - **Memory 是 personalization-first 的单一文本，不是任务记忆**：Less is More。任务能力交给模型自身迭代；
   harness 不建 skill/site 库、不做 feedback/RSI 或向量召回。只有一份 ≤2400 字的 Memory（关于你、对话、
-  探索中所见），fenced 后全文进入 FreeHand 与普通聊天的 prompt；`memory` 工具仅有一个 `content`（完整
+  探索中所见），fenced 后全文进入 FreeHand 的 prompt；`memory` 工具仅有一个 `content`（完整
   文本）的写入口；空记忆不注入。
 - **对话本身就是 Memory**：`buildDialoguePrompt(chats, { now, currentChatId })` 从其他近期 chats（7 天内、
   最多 3 个）取最后一轮 user + assistant（各 ≤180 字），总预算 600 字符，fenced `RECENT CONVERSATIONS`。
@@ -410,7 +410,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   标签页的 title / URL（去参数）/ dwell（≥5s、单段 ≤6h、300 条、7 天），不读页面正文或截图、不注入
   content script；当前段存 `storage.session`，开启时图标 badge ●。观察器**不调用模型、不写画像**。
   每次请求由 `buildNowContextForRequest` 把最近 24h 内最多 3 组观察 + 当前页标题/站点拼成一小块
-  fenced `RECENT CONTEXT`（≤700 字符、弱证据），作为 `nowContext` 进 FreeHand / 普通聊天 prompt；
+  fenced `RECENT CONTEXT`（≤700 字符、弱证据），作为 `nowContext` 进 FreeHand prompt；
   关闭观察或关闭 memory 时为空。不新增 storage key，不把“看过”说成“喜欢”。
 - **记忆的权限与安全归用户**：画像与观察只在本机 `chrome.storage.local`；侧栏「记忆」可编辑 / 清空 /
   清除观察；设置页两个开关；开启观察时最近摘要随请求发送给 DeepSeek。页面标题仍是不可信数据，
@@ -422,9 +422,9 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 
 ## 8. 质量与验证
 
-- 单元测试（Node 18+，用全局 `Response`）：`node --test tests/voice.test.js tests/freehand.test.js tests/personal.test.js tests/personal-background.test.js` → **45/45 通过**
+- 单元测试（Node 18+，用全局 `Response`）：`node --test tests/voice.test.js tests/freehand.test.js tests/personal.test.js tests/personal-background.test.js` → **49/49 通过**
   - SSE 解析 / 任意切块、content+reasoning+tool_calls 累积、usage
-  - DeepSeek 请求体、认证、stream_options、browser/context/memory 工具 schema
+  - DeepSeek / Anthropic 两种协议的请求体、认证、工具 schema、消息转换、流事件累积与 usage
   - `SYSTEM_PROMPT` 把观察/下一步交给模型，并要求失败或无新信息后不得原样重复调用
   - agent 循环两轮：工具结果进入第二次请求、`reasoning_content` 回传、turn note、usage 累加；
     `maxSteps` 覆盖生效并在到达上限时返回 `stoppedReason: 'max_steps'`
@@ -437,7 +437,7 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
   - `browser cdp`：必需权限检查、用户开关与确认、批量 CDP 命令顺序、`waitForEvent` 事件缓冲与 `$event` 引用、attach/detach 清理
   - `buildSystemPrompt` 在 `personalMemoryEnabled` 时注入 fenced 画像与 `nowContext`；`memory` 工具按需
     暴露；`runFreeHandAgent` 的 system prompt / tools 随 `personalMemoryEnabled`、`personalProfile`、
-    `nowContext`、`executeMemory` 变化；`shouldUsePersonalAgent` 把 Anthropic 之外的协议路由到同一循环（24 个 freehand 测试）
+    `nowContext`、`executeMemory` 变化；Anthropic 协议也走同一个工具循环并保留原始 content blocks、服务端 web_search
   - `personal.test.js` 7：记忆 prompt（fenced）、URL 去 query/hash/凭据与 incognito、观察规范化 / 过期 /
     上限 / 聚合、`buildNowPrompt`（fenced / 3 组 / 24h / 700 字 / 防 fence 注入）、`buildDialoguePrompt`
     （其他近期对话 / 3 个 / 7 天）、世界时钟、世界摘要
@@ -504,12 +504,12 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 
 - 语音输入依赖 Web Speech API（Chrome / Edge 等），由浏览器语音服务转写（通常需要网络，可能发送音频给浏览器厂商）；识别语言默认跟随浏览器，设置页只提供有限的预设语言；不做本地/离线转写。听写模式不会自动发送；语音对话模式会在动态停顿后自动发送，因此听错时可能直接发出，默认关闭。语音对话已逐句流式朗读，朗读期间关闭语音识别、全部读完后才重新聆听（避免把朗读自录到输入框）；**自动语音插话暂未启用**（浏览器回声消除不稳定，会把它自己的朗读识别成用户输入），点麦或按空格可打断并中止生成；没有唤醒词 / 常驻监听，思考阶段点麦会退出会话；端点判断仍是文字启发式，不是语义 endpoint。朗读默认浏览器 `speechSynthesis`；可选 DeepSeek TTS（同一个 Key，按字符计费，24 kHz PCM 流，失败回退浏览器）。手动编辑输入框、发送、切换对话会中止当前语音会话。
 - 高准确度识别（`voiceAsrEnabled` 默认开启）依赖 DeepSeek ASR：同一个 DeepSeek API Key，每句一个非流式请求，音频最长 120 秒 / 8 MiB，按音频时长计费；在 final 时提前用录音快照上传，复核完成前不启动发送计时，返回文本写回输入框后重新开始动态停顿；超时 / 失败 / 无 Key 时回退浏览器转写后再计时。录音由 MediaRecorder 转 16 kHz WAV，只保存在内存、不写 storage。
-- Personal Agent 的循环只支持 DeepSeek Chat Completions；Anthropic 兼容协议暂时还是普通聊天 + 联网搜索，不支持其它供应商。
+- Personal Agent 的循环目前只适配 DeepSeek 的两个接入协议（OpenAI 兼容 Chat Completions / Anthropic 兼容 Messages），不支持其它供应商。
 - 没有视觉能力（不能截图/看图片）；snapshot/act 覆盖主文档 + open shadow root，closed shadow root、跨源 iframe、虚拟列表未渲染项、无 role/语义的自定义控件可能漏掉；原生 DnD / Canvas / 文件 / IME 需升级到 `debugger` 权限的 `cdp`（或用户接管）。
 - `activeTab` 只覆盖当前标签页；切换/刷新后要重新点击扩展图标。可选“所有网站”授权可能因 Chrome 提示问题需要
   手动在扩展管理页设置。
 - 页面抽取是启发式（`article` / `main` / body + innerText），不保证像 Readability 一样干净。
-- Anthropic 普通 Chat 的重试逻辑（保活/重试 100 次）与 Personal Agent 回合（无重试）仍保留两套流处理；重试 / 续写尚未并入 agent loop。
+- Personal Agent 回合没有自动重试 / 续写；旧的普通 Chat 重试路径已随 chat path 移除。
 - Chrome 不允许 `debugger` 作为可选权限：要保留扩展形态并支持可信输入，只能在安装时要求 `debugger`；不接受该权限的替代方案是 sidecar 浏览器。
 - Personal Memory 只有一份 ≤2400 字的画像，长年累月会撞上限；还没有自动压缩/合并、分区或搜索。
   画像更新（`memory` 工具）没有用户确认，靠提示词约束 + 用户可用「记忆」面板审计/改正。
@@ -539,11 +539,13 @@ attach 该 tab，按序 `sendCommand`，`finally` detach；事件监听覆盖整
 
 ## 10. 版本
 
+- `main`（本轮，未发版）：消除协议分流——OpenAI 兼容与 Anthropic 兼容都进入同一个 FreeHand 循环；
+  Anthropic 适配 `tool_use` / `tool_result`、thinking、server web_search blocks 与 usage；移除普通 Chat 请求/流代码和 `shouldUsePersonalAgent`。
 - `main`（v1.4.0 之后，未发版）：SystemPrompt 明确把观察/下一步交给模型并禁止原样重复失败调用；
   单回合最大步数可由设置页配置（`freehandMaxSteps`，1–1000，默认 24）；设置页重构（760px 宽，无滚动）；
-  Personal Memory（单一画像 `personalMemory` + `memory` 全文更新工具 + 普通聊天画像注入；opt-in 观察
+  Personal Memory（单一画像 `personalMemory` + `memory` 全文更新工具 + 两种协议共用的画像注入；opt-in 观察
   `personalObservationEnabled` → 请求时 fenced `RECENT CONTEXT`（最多 3 组、24h、700 字）；无后台
-  curator/无 alarms；`personalMemoryEnabled` 默认开启、观察默认关闭）；语音输入（`voice.js` + 麦克风按钮 + 转写实时写入光标处/选区替换 + 权限引导页；设置页「语音输入」卡片可开关、选择语言，`voiceInputEnabled` / `voiceInputLanguage` 存入 sync 并实时生效）；语音对话模式（`voiceConversationEnabled`：动态停顿 0.65–1.8s 自动发送、逐句流式 TTS + 句子合批 + 语言匹配 voice、朗读期间关闭识别（防自录）、自动继续聆听、语音回答 style prompt、AEC/降噪 audio track、点麦打断并中止生成、`Esc` 退出，默认关闭）；语音对话高准确度识别（`voiceAsrEnabled` 默认开启：final 时对 MediaRecorder 音轨 `requestData` 快照并提前发 `/v1/tools/asr`；复核完成前不启动发送计时，返回文本写回输入框后重新开始动态停顿，成功替换 / 失败回退，按音频时长计费）；朗读时按空格或点麦打断；`voiceTtsVoice` A/B（`browser` 默认 / `stella` / `tide`，DeepSeek TTS 24 kHz PCM 流按字符计费，失败回退浏览器）；内存记录 `voiceMetricsHistory` 首音延迟指标。
+  curator/无 alarms；`personalMemoryEnabled` 默认开启、观察默认关闭）；语音输入（`voice.js` + 麦克风按钮 + 转写实时写入光标处/选区替换 + 权限引导页；设置页「语音输入」卡片可开关、选择语言，`voiceInputEnabled` / `voiceInputLanguage` 存入 sync 并实时生效）；语音对话模式（`voiceConversationEnabled`：动态停顿 0.65–1.8s 自动发送、逐句流式 TTS + 句子合批 + 语言匹配 voice、朗读期间关闭识别（防自录）、自动继续聆听、语音回答 style prompt、AEC/降噪 audio track、点麦打断并中止生成、`Esc` 退出，默认关闭）；语音对话高准确度识别（`voiceAsrEnabled` 默认开启：final 时对 MediaRecorder 音轨 `requestData` 快照并提前发 `/v1/tools/asr`；复核完成前不启动发送计时，返回文本写回输入框后重新开始动态停顿，成功替换 / 失败回退，按音频时长计费）；朗读时按空格或点麦打断，本地 Silero VAD 也可 barge-in；`voiceTtsVoice`（`browser` 默认 / `stella` / `tide`，DeepSeek TTS 24 kHz PCM 流按字符计费 / `kokoro:*` 本地 Kokoro WASM 音色，失败回退浏览器）；内存记录 `voiceMetricsHistory` 首音延迟指标。
 - `v1.4.0`：FreeHand 浏览器代理（`freehand.js`、browser/context 工具、步骤 UI）、设置页重做、
   权限页与 activeTab/权限修复、BIGPICTURE 文档、12 个单测。
 - `v1.3.0`：Chrome 原生侧边栏、Anthropic 协议 + web_search、Markdown 渲染器、会话切换性能修复。

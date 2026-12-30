@@ -17,7 +17,7 @@ Personal Agent 不应该是一个新页面、新 agent 或第四种模式。它�
 2. 移除对话后的异步 reflection。Memory 只在循环内由 `memory` 工具改写（用户仍然可以在面板里直接编辑）。
 3. 移除侧栏的 FreeHand 开关和设置页的“启用 FreeHand 模式”。语音与文字因此不需要先切换模式就能使用浏览器工具和 Memory。
 
-Anthropic 协议暂时仍走原有普通聊天路径（联网搜索用它），因为它还没有接入 provider adapter。这是保留的过渡路径，不是 Personal Agent 的目标形态；目标仍是同一个循环适配不同 provider。
+落地时 Anthropic 协议曾暂时留在普通聊天路径；现已补上 provider adapter：OpenAI 兼容与 Anthropic 兼容都进入同一个 FreeHand 循环，协议只决定请求/流格式。
 
 ## 二、动手之前的框架
 
@@ -100,7 +100,7 @@ Anthropic 协议暂时仍走原有普通聊天路径（联网搜索用它），�
 
 ## 五、这次落地的增量
 
-- **统一回合路由**：OpenAI 兼容协议下，所有消息直接进入 `runFreehandAgent`；Anthropic 兼容协议保留普通聊天与 web_search。`shouldUsePersonalAgent()` 是唯一的路由判断。
+- **统一回合路由**：所有消息直接进入 `runFreehandAgent`；OpenAI 兼容与 Anthropic 兼容协议只是请求/流 adapter 不同。不再有按协议拆出的普通聊天路径。
 - **移除 FreeHand 模式开关**：`freehandEnabled` 不再读取、不再写入设置。侧栏只保留工具能力按钮（可信输入、自动允许、记忆）与确认条。
 - **移除 reflection**：删除 `buildMemoryReflectionMessages` / `parseMemoryReflectionResponse` / `scheduleMemoryReflection` 及面板的“最近反思”状态；主循环 prompt 要求模型在结束前把值得留下的理解用 `memory` 写入，且不向用户播报这份整理。
 - **自然交互的收益**：文字和语音都进入完整 agent，工具 / Memory 不再需要先开 FreeHand。语音状态机本身这次不改，它已经与 `sendMessage()` 共用回合。
@@ -119,7 +119,7 @@ Anthropic 协议暂时仍走原有普通聊天路径（联网搜索用它），�
 
 ## 七、下一步（按价值排序）
 
-1. **Provider adapter**：让 Anthropic 协议也进入同一个循环；然后用同一组测试跑两种 provider。先做 `buildRequest` / stream event 适配，不改循环本身。
+1. **Provider adapter（已完成）**：Anthropic 协议也进入了同一个循环；两种协议用同一组循环测试。`buildRequest` / stream event 适配不改循环本身。
 2. **自然交互的窄实验**：语音对话中通过可听提示呈现确认条、打断后继续上一件事的能力；只在回声消除可靠时再讨论免点击插话。
 3. **验证 Memory 在循环内更新的质量**：用固定脚本对比“工具内更新”与旧 reflection 的覆盖、准确性、延迟、额外调用次数与用户纠正率；不合格再加极小的人工入口，不偷偷恢复第二次调用。
 4. **跨回合工作记忆**：只在 Memory 仍不够用时重新讨论；优先考虑模型显式维护的一小块可编辑文字，不新增自动记忆库。

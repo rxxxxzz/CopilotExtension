@@ -61,7 +61,7 @@
           <input type="checkbox" id="webSearchEnabled" disabled>
           <span class="toggle-copy">
             <span class="toggle-title">联网搜索</span>
-            <span class="toggle-desc">Anthropic 协议下使用 DeepSeek 服务端 web_search 工具；搜索与后续摘要额外计费。</span>
+            <span class="toggle-desc">Anthropic 兼容协议下使用 DeepSeek 服务端 web_search 工具；搜索与后续摘要额外计费。</span>
           </span>
         </label>
       </section>
@@ -76,7 +76,7 @@
           </div>
           <span class="card-tag accent">FreeHand 内核</span>
         </div>
-        <p class="hint">DeepSeek 兼容协议下，每个回合都走同一个 FreeHand 循环：模型自己决定是否读网页、整理上下文或更新 Memory。写操作仍需确认；Anthropic 协议暂时保留普通聊天与联网搜索。</p>
+        <p class="hint">两种 API 协议下，每个回合都走同一个 FreeHand 循环；协议只决定模型接入端点与请求格式，不是 Agent / Chat 模式。模型自己决定是否读网页、整理上下文或更新 Memory，写操作仍需确认。</p>
         <label class="toggle-row" for="freehandAutoApprove">
           <input type="checkbox" id="freehandAutoApprove">
           <span class="toggle-copy">
@@ -99,7 +99,7 @@
           </div>
           <button type="button" id="grantPagePermission" class="btn ghost">授权所有网站</button>
         </div>
-        <p class="hint">Personal Agent 使用 DeepSeek Chat Completions 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
+        <p class="hint">Personal Agent 使用 DeepSeek Chat Completions 或 Anthropic 兼容 Messages 接口。可信输入（CDP）使用已授予的 <span class="code-chip">debugger</span> 权限，可在侧栏工具条一键开关。</p>
       </section>
 
       <section class="card">
@@ -175,13 +175,19 @@
         </div>
         <div class="inline-field">
           <div class="inline-field-copy">
-            <label for="voiceTtsVoice">朗读声音（A/B）</label>
-            <span class="hint">仅语音对话；DeepSeek TTS 按字符计费</span>
+            <label for="voiceTtsVoice">朗读声音</label>
+            <span class="hint">仅语音对话；DeepSeek TTS 按字符计费；本地 Kokoro 不联网、首次加载较慢</span>
           </div>
           <select id="voiceTtsVoice" aria-label="语音朗读声音">
             <option value="browser">浏览器默认</option>
             <option value="stella">DeepSeek 女声 stella</option>
             <option value="tide">DeepSeek 男声 tide</option>
+            <optgroup label="本地 Kokoro（仅本机）">
+              <option value="kokoro:zf_001">晴岚 · 女声（自然清晰）</option>
+              <option value="kokoro:zf_073">若溪 · 女声（柔和舒缓）</option>
+              <option value="kokoro:zm_009">云舟 · 男声（稳定自然）</option>
+              <option value="kokoro:zm_010">景澈 · 男声（年轻明亮）</option>
+            </optgroup>
           </select>
         </div>
         <div class="permission-row">
@@ -191,7 +197,7 @@
           </div>
           <button type="button" id="openVoicePermission" class="btn ghost">打开授权页</button>
         </div>
-        <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）；选择 DeepSeek 朗读声音时，回复文本会发送给 DeepSeek TTS（按字符计费）。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
+        <p class="hint">语音输入使用浏览器内置识别，音频由浏览器语音服务转写；开启高准确度识别后，语音对话的每句录音还会发送给 DeepSeek ASR 复核（不保存录音，按音频时长计费）；选择 DeepSeek 朗读声音时，回复文本会发送给 DeepSeek TTS（按字符计费）；选择本地 Kokoro 时模型和推理都在本机，回复文本不会发给 TTS 服务。听写模式不会自动发送；语音对话模式会自动发送并逐句朗读回复。</p>
       </section>
     </main>
 

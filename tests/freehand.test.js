@@ -16,6 +16,13 @@ const sseText = [
   'data: [DONE]\n\n'
 ].join('');
 
+function anthropicSse(events) {
+  return events.map((event) =>
+    'event: ' + event.type + '\n' +
+    'data: ' + JSON.stringify(event) + '\n\n'
+  ).join('');
+}
+
 function consume(text, size) {
   const parser = new FreeHand.SseParser();
   const acc = FreeHand.createCompletionAccumulator();
@@ -66,6 +73,138 @@ test('DeepSeek request carries auth, stream options and both tools', () => {
   assert.deepEqual(request.body.stream_options, { include_usage: true });
   assert.deepEqual(request.body.tools.map((tool) => tool.function.name), ['browser', 'context']);
   assert.equal(request.body.tool_choice, 'auto');
+});
+
+test('Anthropic request maps messages and tools to the Messages API', () => {
+  const editable = [
+    { role: 'user', content: 'Task' },
+    {
+      role: 'assistant',
+      content: '先查一下',
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'browser', arguments: '{"action":"read"}' } }]
+    },
+    { role: 'tool', tool_call_id: 'c1', content: 'page text' },
+    { role: 'user', content: '[freehand] turn 1' }
+  ];
+  const request = FreeHand.buildAnthropicRequest({
+    apiKey: 'sk-test',
+    model: 'deepseek-flash',
+    messages: [{ role: 'system', content: 'You are the agent.' }, ...editable],
+    tools: FreeHand.TOOLS,
+    webSearchEnabled: true
+  });
+  assert.equal(request.url, 'https://api.deepseek.com/anthropic/v1/messages');
+  assert.equal(request.headers['x-api-key'], 'sk-test');
+  assert.equal(request.headers['anthropic-version'], '2023-06-01');
+  assert.equal(request.body.system, 'You are the agent.');
+  assert.equal(request.body.stream, true);
+  assert.deepEqual(request.body.tools.map((tool) => tool.name), ['browser', 'context', 'web_search']);
+  assert.ok(request.body.tools[0].input_schema);
+  assert.equal(request.body.tools[0].type, undefined);
+  assert.equal(request.body.tools[2].type, 'web_search_20250305');
+  assert.deepEqual(request.body.messages.map((message) => message.role), ['user', 'assistant', 'user']);
+  assert.deepEqual(request.body.messages[1].content[1], {
+    type: 'tool_use',
+    id: 'c1',
+    name: 'browser',
+    input: { action: 'read' }
+  });
+  const results = request.body.messages[2].content;
+  assert.equal(results[0].type, 'tool_result');
+  assert.equal(results[0].tool_use_id, 'c1');
+  assert.equal(results[0].content, 'page text');
+  assert.equal(results[1].type, 'text');
+  assert.match(results[1].text, /^\[freehand\] turn 1/);
+
+  const withoutSearch = FreeHand.buildAnthropicRequest({
+    apiKey: 'sk-test',
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: FreeHand.TOOLS
+  });
+  assert.deepEqual(withoutSearch.body.tools.map((tool) => tool.name), ['browser', 'context']);
+});
+
+test('Anthropic content blocks round-trip, but context.replace rebuilds from the edited text', () => {
+  const raw = [
+    { type: 'thinking', thinking: '想', signature: 'sig' },
+    { type: 'text', text: '原答案', citations: [{ type: 'web_search_result_location', url: 'https://example.com' }] },
+    { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'x' } },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] },
+    { type: 'tool_use', id: 'toolu_1', name: 'browser', input: { action: 'read' } }
+  ];
+  const call = { id: 'toolu_1', type: 'function', function: { name: 'browser', arguments: '{"action":"read"}' } };
+  const messages = FreeHand.toAnthropicMessages([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '原答案', tool_calls: [call], anthropicContent: raw }
+  ]);
+  assert.deepEqual(messages[1].content, raw);
+
+  const editable = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '原答案', tool_calls: [call], anthropicContent: JSON.parse(JSON.stringify(raw)) },
+    { role: 'tool', tool_call_id: 'toolu_1', content: 'ok' }
+  ];
+  FreeHand.applyContextTool(editable, { action: 'replace', index: 1, content: '改过的摘要' });
+  assert.equal(editable[1].content, '改过的摘要');
+  assert.equal(editable[1].anthropicContent, undefined);
+  const rebuilt = FreeHand.toAnthropicMessages([editable[1]]);
+  assert.equal(rebuilt[0].content[0].text, '改过的摘要');
+  assert.equal(rebuilt[0].content[1].type, 'tool_use');
+});
+
+test('Anthropic stream events accumulate thinking, text, tool calls and usage', () => {
+  const events = [
+    { type: 'message_start', message: { model: 'deepseek-flash', usage: { input_tokens: 30, cache_read_input_tokens: 5, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '先想' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '好的' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_1', name: 'browser', input: {} } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"action":' } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '"read"}' } },
+    { type: 'content_block_stop', index: 2 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 30, cache_read_input_tokens: 5, output_tokens: 12 } },
+    { type: 'message_stop' }
+  ];
+  const text = anthropicSse(events);
+  for (const size of [1, 19, 4096]) {
+    const parser = new FreeHand.SseParser();
+    const acc = FreeHand.createCompletionAccumulator();
+    const textParts = [];
+    let stopped = false;
+    const handle = (data) => {
+      const payload = JSON.parse(data);
+      if (payload.type === 'message_stop') stopped = true;
+      const chunk = FreeHand.applyAnthropicStreamEvent(acc, payload);
+      if (chunk.text) textParts.push(chunk.text);
+    };
+    for (let index = 0; index < text.length; index += size) {
+      for (const data of parser.feed(text.slice(index, index + size))) handle(data);
+    }
+    for (const data of parser.flush()) handle(data);
+
+    assert.equal(stopped, true);
+    assert.equal(acc.content, '好的');
+    assert.equal(acc.reasoning, '先想');
+    assert.equal(textParts.join(''), '好的');
+    assert.equal(acc.finishReason, 'tool_calls');
+    assert.equal(acc.toolCalls.length, 1);
+    assert.equal(acc.toolCalls[0].id, 'toolu_1');
+    assert.equal(acc.toolCalls[0].function.name, 'browser');
+    assert.equal(acc.toolCalls[0].function.arguments, '{"action":"read"}');
+    assert.equal(acc.contentBlocks[0].signature, 'sig');
+    assert.deepEqual(acc.contentBlocks[2].input, { action: 'read' });
+    assert.deepEqual(FreeHand.normalizeAnthropicUsage(acc.usage), {
+      promptTokens: 35,
+      completionTokens: 12,
+      totalTokens: 47,
+      cachedTokens: 5,
+      reasoningTokens: 0
+    });
+  }
 });
 
 test('system prompt leaves observation and decisions to the model and forbids unchanged repeats', () => {
@@ -760,11 +899,113 @@ test('buildSystemPrompt injects Personal Memory only when enabled; memory tool i
   assert.equal(described.detail, '3 字符');
 });
 
-test('Personal Agent routing uses the FreeHand loop except for the legacy Anthropic chat path', () => {
-  assert.equal(FreeHand.shouldUsePersonalAgent(), true);
-  assert.equal(FreeHand.shouldUsePersonalAgent({}), true);
-  assert.equal(FreeHand.shouldUsePersonalAgent({ apiProtocol: 'openai' }), true);
-  assert.equal(FreeHand.shouldUsePersonalAgent({ apiProtocol: 'anthropic' }), false);
+test('runFreeHandAgent runs the same tool loop on the Anthropic protocol', async () => {
+  const first = [
+    { type: 'message_start', message: { model: 'deepseek-flash', usage: { input_tokens: 35, cache_read_input_tokens: 5, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '我先看看。' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'browser', input: {} } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"action":"read"}' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 35, cache_read_input_tokens: 5, output_tokens: 10 } },
+    { type: 'message_stop' }
+  ];
+  const final = [
+    { type: 'message_start', message: { model: 'deepseek-flash', usage: { input_tokens: 50, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '答案是 42。' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 50, output_tokens: 5 } },
+    { type: 'message_stop' }
+  ];
+
+  const requests = [];
+  const events = [];
+  let responseIndex = 0;
+  const result = await FreeHand.runFreeHandAgent({
+    apiKey: 'sk-test',
+    apiProtocol: 'anthropic',
+    model: 'deepseek-flash',
+    conversation: [{ role: 'user', content: '这个页面说了什么？' }],
+    webSearchEnabled: true,
+    executeBrowser: async (args) => {
+      events.push(['browser', args]);
+      return { state: 'done', summary: '读取当前网页', output: 'URL: https://example.com\nPage text ...' };
+    },
+    onText: (delta, all) => events.push(['text', delta, all]),
+    onSearch: () => events.push(['search']),
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init, body: JSON.parse(init.body) });
+      return new Response(anthropicSse(responseIndex++ === 0 ? first : final), { status: 200 });
+    }
+  });
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, FreeHand.ANTHROPIC_URL);
+  assert.equal(requests[0].init.headers['x-api-key'], 'sk-test');
+  assert.equal(requests[0].body.model, 'deepseek-flash');
+  assert.match(requests[0].body.system, /browser/);
+  assert.deepEqual(requests[0].body.tools.map((tool) => tool.name), ['browser', 'context', 'web_search']);
+  assert.deepEqual(requests[0].body.messages.map((message) => message.role), ['user']);
+
+  const second = requests[1].body.messages;
+  assert.deepEqual(second.map((message) => message.role), ['user', 'assistant', 'user']);
+  assert.deepEqual(second[1].content[0], { type: 'text', text: '我先看看。' });
+  assert.equal(second[1].content[1].type, 'tool_use');
+  assert.equal(second[1].content[1].id, 'toolu_1');
+  assert.deepEqual(second[1].content[1].input, { action: 'read' });
+  assert.equal(second[2].content[0].type, 'tool_result');
+  assert.equal(second[2].content[0].tool_use_id, 'toolu_1');
+  assert.match(second[2].content[0].content, /Page text/);
+  assert.match(second[2].content[1].text, /^\[freehand\] turn 1/);
+
+  assert.equal(result.content, '我先看看。答案是 42。');
+  assert.equal(result.finalContent, '答案是 42。');
+  assert.equal(result.turns, 2);
+  assert.equal(result.usage.promptTokens, 90);
+  assert.equal(result.usage.completionTokens, 15);
+  assert.equal(result.usage.totalTokens, 105);
+  assert.equal(result.usage.cachedTokens, 5);
+  assert.ok(events.some((event) => event[0] === 'browser' && event[1].action === 'read'));
+  assert.equal(events.filter((event) => event[0] === 'text').map((event) => event[1]).join(''), '我先看看。答案是 42。');
+  assert.ok(!events.some((event) => event[0] === 'search'));
+});
+
+test('Anthropic server web_search runs inside the loop without client tool calls', async () => {
+  const events = [
+    { type: 'message_start', message: { model: 'deepseek-flash', usage: { input_tokens: 20, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'DeepSeek' } } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [{ type: 'web_search_result', title: 'Example', url: 'https://example.com', encrypted_content: 'e' }] } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: '根据搜索，答案是 42。' } },
+    { type: 'content_block_stop', index: 2 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 20, output_tokens: 8 } },
+    { type: 'message_stop' }
+  ];
+  const requests = [];
+  let searches = 0;
+  const result = await FreeHand.runFreeHandAgent({
+    apiKey: 'sk-test',
+    apiProtocol: 'anthropic',
+    conversation: [{ role: 'user', content: '搜一下' }],
+    webSearchEnabled: true,
+    onSearch: () => { searches += 1; },
+    fetchImpl: async (url, init) => {
+      requests.push({ url, body: JSON.parse(init.body) });
+      return new Response(anthropicSse(events), { status: 200 });
+    }
+  });
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, FreeHand.ANTHROPIC_URL);
+  assert.equal(requests[0].body.tools[requests[0].body.tools.length - 1].type, 'web_search_20250305');
+  assert.equal(searches, 1);
+  assert.equal(result.content, '根据搜索，答案是 42。');
+  assert.equal(result.turns, 1);
+  assert.equal(result.usage.totalTokens, 28);
 });
 
 test('runFreeHandAgent offers the memory write tool only with Personal Memory enabled', async () => {

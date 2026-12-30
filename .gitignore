@@ -9,3 +9,7 @@
 # 日志与临时文件
 *.log
 tmp/
+
+# 本地 Kokoro 音色包（体积大，仅保留在本机，不入库）
+local-voice/
+/models/

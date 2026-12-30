@@ -6,11 +6,11 @@ Chrome 侧边栏里的 **Personal Agent**：用 DeepSeek 对话，按需读写�
 
 ## 功能
 
-- **Personal Agent（FreeHand 内核）**：DeepSeek 兼容协议下，每个回合都在同一个 FreeHand 循环里运行；模型自行决定是否调用 `browser`（DOM + ARIA snapshot/act、通用 `cdp` 可信输入）、`context`（本回合可编辑上下文）或 `memory`（长期记忆）。写操作默认在侧栏确认。
+- **Personal Agent（FreeHand 内核）**：无论 OpenAI 兼容还是 Anthropic 兼容协议，每个回合都在同一个 FreeHand 循环里运行；模型自行决定是否调用 `browser`（DOM + ARIA snapshot/act、通用 `cdp` 可信输入）、`context`（本回合可编辑上下文）或 `memory`（长期记忆）。写操作默认在侧栏确认。
 - **Memory**：一份可编辑、可清空的第一人称 Memory，常驻上下文。模型在同一个循环里用 `memory` 工具更新；近期其他对话和可选的「此刻」观察只作为弱证据上下文。没有对话后的隐藏 reflection。
 - **语音**：支持听写和连续的语音对话——动态停顿后自动发送，回复逐句流式朗读并继续聆听；可点麦克风或按空格打断，`Esc` 退出。语音对话默认关闭。
-- **对话**：多会话、流式 Markdown、浅色/深色主题、自动保存；支持 OpenAI 兼容与 Anthropic 兼容协议，后者可开启服务端联网搜索。
-- **轻量**：Manifest V3、Chrome 原生 Side Panel、无构建步骤、无第三方运行时依赖。
+- **对话**：多会话、流式 Markdown、浅色/深色主题、自动保存；支持 OpenAI 兼容与 Anthropic 兼容协议（只切换模型接入端点与请求格式，不改变 Agent / Chat 模式），后者可开启服务端联网搜索。
+- **轻量**：Manifest V3、Chrome 原生 Side Panel、无构建步骤、无第三方运行时依赖；可选本地 Kokoro 音色包只留在本机，不入库。
 
 ## 安装
 
@@ -27,12 +27,12 @@ Chrome 侧边栏里的 **Personal Agent**：用 DeepSeek 对话，按需读写�
 
 ### Personal Agent
 
-使用 DeepSeek 兼容协议时，文字和语音都进入同一个 Agent 回合，不再需要先打开 FreeHand 模式。模型默认用 `browser snapshot` + `act` 按 ref 交互，也可以读取当前页、标签页、选中文本，查找、滚动、打开链接，或自行编辑本轮 `context`。
+无论使用哪种 API 协议，文字和语音都进入同一个 Agent 回合，不再需要先打开 FreeHand 模式。模型默认用 `browser snapshot` + `act` 按 ref 交互，也可以读取当前页、标签页、选中文本，查找、滚动、打开链接，或自行编辑本轮 `context`。
 
 - `click`、`act` 的 click/fill/select/press 和 `cdp` 默认需要确认条允许；**一键允许**只放行当前回合。
 - 侧栏可开启持久的 **自动允许（Auto-Approve）**，默认关闭，只应在信任当前页面时使用。
 - **可信输入（CDP）** 默认关闭，通过侧栏开关启用；它使用安装必需的 `debugger` 权限发送真实输入事件，能力很强。
-- Anthropic 兼容协议暂时仍走普通聊天与联网搜索，尚未接入 Agent 循环。完整动作表与权限模型见 [docs/freehand.md](docs/freehand.md)。
+- Anthropic 兼容协议同样进入 Agent 循环，也可在设置中开启服务端联网搜索（`web_search`）；协议不是 Agent / Chat 模式。完整动作表与权限模型见 [docs/freehand.md](docs/freehand.md)。
 
 ### Memory 与观察「此刻」
 
@@ -49,7 +49,8 @@ Chrome 侧边栏里的 **Personal Agent**：用 DeepSeek 对话，按需读写�
 
 - 需要 Chrome / Edge 等支持 Web Speech API 的浏览器；识别语言可在设置中选择。
 - 语音对话使用 **高准确度识别（DeepSeek ASR，默认开启，可在设置关闭）**：浏览器给出 final 后，把录音快照发到 `/v1/tools/asr` 复核；复核文本写回输入框后才重新开始发送计时。失败或超时退回浏览器转写。
-- 朗读可选浏览器语音或 DeepSeek TTS（`stella` / `tide`，`/v1/tools/tts`）；DeepSeek 服务按音频 / 字符计费，失败会回退浏览器。
+- **级联语音输入**：语音对话另跑一个本地 **Silero VAD v6**（WebAudio + ONNX，音频不离开本机）作为第一层门。用户重新开口时先用 `speechstart`/VAD 撤销发送计时；VAD 判定仍在说话时，文字计时不会提前发送；TTS 播放满 600ms 后检测到约 350ms 的用户语音，会停止朗读、中止当前回答并回到聆听。VAD 不可用时继续走浏览器语音事件。当前这一版打断还不区分“嗯 / 好”等附和。
+- 朗读可选浏览器语音、DeepSeek TTS（`stella` / `tide`，`/v1/tools/tts`，按音频 / 字符计费），或**本地 Kokoro** 的 4 个中文音色（晴岚 / 若溪 / 云舟 / 景澈）。Kokoro 在本机用多线程 WASM FP32 推理（manifest 的跨域隔离开启 SharedArrayBuffer；FP16 在 WASM 上对部分音色会产生 NaN，已避开），模型与音色放在仓库中未纳入 git 的本地目录（`local-voice/`、`models/`，约 380MB，缺失时回退浏览器语音）。语音对话开始时会预加载模型；当前句生成后会在后台预生成下一句，句间音频基本无缝衔接；生成速度约为音频时长的 0.4 倍。回复文本不发送给 TTS 服务。
 - 如果侧栏无法弹出麦克风授权，请使用状态旁的「打开麦克风授权页」，在普通标签页授权后回到侧栏重试。
 - 语音输入依赖浏览器的语音服务（音频可能发送给浏览器厂商）；启用 DeepSeek ASR / TTS 时会再发送给 DeepSeek。WebCopilot 不保存录音。
 

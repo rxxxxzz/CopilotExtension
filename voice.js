@@ -257,6 +257,7 @@
     const onStateChange = typeof settings.onStateChange === 'function' ? settings.onStateChange : function () {};
     const onTranscript = typeof settings.onTranscript === 'function' ? settings.onTranscript : function () {};
     const onError = typeof settings.onError === 'function' ? settings.onError : function () {};
+    const onSpeechStart = typeof settings.onSpeechStart === 'function' ? settings.onSpeechStart : function () {};
 
     let state = 'idle';
     let recognition = null;
@@ -279,6 +280,7 @@
       if (!rec) return;
       rec.onstart = null;
       rec.onresult = null;
+      rec.onspeechstart = null;
       rec.onerror = null;
       rec.onend = null;
     }
@@ -321,6 +323,10 @@
       rec.onstart = function () {
         if (token !== session || recognition !== rec) return;
         setState('listening');
+      };
+      rec.onspeechstart = function () {
+        if (token !== session || recognition !== rec) return;
+        onSpeechStart();
       };
       rec.onresult = function (event) {
         if (token !== session || recognition !== rec) return;
